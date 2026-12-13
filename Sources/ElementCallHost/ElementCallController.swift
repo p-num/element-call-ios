@@ -1387,9 +1387,6 @@ public final class ElementCallController {
         // what takes the audio session away. A failure keeps it up instead, brought back from a
         // minimized call if need be, since the reason is on the call screen (034 R27).
         let endedGeneration = callGeneration
-        if endedCall == nil {
-            system.endCall(roomID: roomID, reason: systemReason)
-        }
         isEndingCall = false
         if case .failed(.other) = connection {
             actionsSubject.send(.ended)
@@ -1402,13 +1399,12 @@ public final class ElementCallController {
         } else {
             actionsSubject.send(.ended)
         }
-        if let endedCall {
-            await endedCall.releaseAudio()
-            if callGeneration != endedGeneration, room?.roomID == roomID {
-                system.retireReplacedCall(roomID: roomID)
-            } else {
-                system.endCall(roomID: roomID, reason: systemReason)
-            }
+        await endedCall?.releaseAudio()
+        // Dismissal can start the next call synchronously, even before the first one joined.
+        if callGeneration != endedGeneration, room?.roomID == roomID {
+            system.retireReplacedCall(roomID: roomID)
+        } else {
+            system.endCall(roomID: roomID, reason: systemReason)
         }
         guard callGeneration == endedGeneration else { return }
         // Paired with the activation in `activateAudio` through the same predicate, so the two
