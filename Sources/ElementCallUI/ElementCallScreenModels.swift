@@ -109,6 +109,17 @@ public nonisolated struct ElementCallScreenViewState: Equatable, Sendable {
     /// Whether the room is a direct chat. False until the room has been read.
     public var isDirect = false
     public var connection: ElementCallConnection = .idle
+    var isStartingCall = false
+    
+    /// An outgoing Direct call may be joining before the core reports a ring attempt.
+    var outgoingRingPhase: MatrixRTCRingPhase? {
+        switch connection {
+        case .calling(_, let ring): ring
+        case .joining, .connectingMedia: isStartingCall && isDirect && connectedAt == nil ? .sending : nil
+        default: nil
+        }
+    }
+    
     /// Whether the call was started as a voice call, which the ringing screen's icon says.
     public var isAudioCall = false
     /// Whom a direct call is ringing, while it rings; resolved from the room's members, so a name

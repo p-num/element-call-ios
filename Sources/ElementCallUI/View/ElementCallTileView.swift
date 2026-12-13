@@ -29,7 +29,7 @@ enum ElementCallTileAppearance {
     /// would allow a zoom and be read by the screen as a tile gone full screen, taking the top bar
     /// and the control bar with it.
     case fullBleed
-    /// Our own tile floating over a small call (019 R2): a smaller card.
+    /// The smaller card over the call, showing either participant after a swap.
     case floating
 }
 
@@ -67,8 +67,7 @@ struct ElementCallTileView: View, Equatable {
     var canSwitchCamera = true
     /// Which camera our own tile shows, spoken as the flip button's value.
     var isFrontCamera = true
-    /// The corner our own tile floats in, or nil when it is not floating. Spoken in its label, and
-    /// the corners it is not in are offered as actions (019 R25, R26).
+    /// Only an exact corner is spoken. A free position offers all four move actions.
     var floatingCorner: ElementCallOwnTileCorner?
     /// A screen reader asked to move our floating tile: a drag does not exist for VoiceOver (R25).
     var onMoveToCorner: (ElementCallOwnTileCorner) -> Void = { _ in }
@@ -186,7 +185,7 @@ struct ElementCallTileView: View, Equatable {
             if allowsFullscreen {
                 Button(L10n.a11yEnterFullscreen) { onToggleFullscreen() }
             }
-            if let floatingCorner {
+            if appearance == .floating {
                 ForEach(Self.cornersToMoveTo(from: floatingCorner), id: \.self) { corner in
                     Button(Self.moveLabel(to: corner)) { onMoveToCorner(corner) }
                 }
@@ -208,8 +207,7 @@ struct ElementCallTileView: View, Equatable {
         ([name, hasVideo ? L10n.a11yCameraOn : L10n.a11yCameraOff] + (corner.map { [spokenName(of: $0)] } ?? [])).joined(separator: ", ")
     }
     
-    /// The other three corners, in reading order (019 R25).
-    static func cornersToMoveTo(from corner: ElementCallOwnTileCorner) -> [ElementCallOwnTileCorner] {
+    static func cornersToMoveTo(from corner: ElementCallOwnTileCorner?) -> [ElementCallOwnTileCorner] {
         ElementCallOwnTileCorner.allCases.filter { $0 != corner }
     }
     
@@ -441,8 +439,8 @@ struct ElementCallTileView: View, Equatable {
                         .accessibilityIdentifier(ElementCallAccessibilityIdentifiers.heroIndicator)
                 }
                 Spacer()
-                if tile.isLocal, tile.hasVideo, canSwitchCamera {
-                    switchCameraButton
+                if tile.isLocal, tile.hasVideo, canSwitchCamera, appearance != .fullBleed {
+                    ElementCallCameraSwitchButton(isFrontCamera: isFrontCamera) { onAction(.switchCamera) }
                 }
             }
         }
@@ -459,20 +457,6 @@ struct ElementCallTileView: View, Equatable {
     
     private var mediaIndicator: some View {
         ElementCallMediaIndicator(state: tile.mediaState)
-    }
-    
-    private var switchCameraButton: some View {
-        Button { onAction(.switchCamera) } label: {
-            style.icons.icon(.switchCamera, size: .small, relativeTo: .bodySM)
-                .foregroundStyle(style.theme.iconPrimary)
-                .padding(6)
-                // Interactive, and it has to be: see `ElementCallGlass`.
-                .elementCallGlass(in: Circle(), fallback: style.theme.bgSubtleSecondary, isInteractive: true)
-        }
-        .accessibilityLabel(L10n.a11ySwitchCamera)
-        // Which camera is in use, so a VoiceOver user hears what the button changed, and a UI test
-        // can tell a tap that reached it from one that did not (019 R22).
-        .accessibilityValue(isFrontCamera ? L10n.a11yFrontCamera : L10n.a11yBackCamera)
     }
     
     /// Where the picture sits between filled (0) and fitted (1).

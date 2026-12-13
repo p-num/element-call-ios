@@ -8,7 +8,7 @@
 import SwiftUI
 import UIKit
 
-/// Dragging our own floating tile to another corner (019 R2, R21, R22).
+/// Dragging the floating tile while either participant occupies it.
 ///
 /// A UIKit pan for the reason the spotlight's is (see ``ElementCallSpotlightPanGesture``), and one
 /// more: it begins only once the finger moves, and when it begins UIKit cancels the touch every
@@ -28,7 +28,7 @@ struct ElementCallOwnTileDragGesture: UIGestureRecognizerRepresentable {
     /// The finger lifted after a drag, moving at this velocity in points per second; where it was is
     /// what `onChange` last said.
     let onEnd: (CGSize) -> Void
-    /// The system took the touch away; the tile goes back to its corner.
+    /// The system took the touch away. Keep the last committed position.
     let onCancel: () -> Void
     
     /// How long a finger may rest before lifting and still throw the tile.
@@ -65,6 +65,7 @@ struct ElementCallOwnTileDragGesture: UIGestureRecognizerRepresentable {
             // none, so after a pause it is stale: a release that long after moving is a drop.
             let isHeld = coordinator.lastMove.map { Date.now.timeIntervalSince($0) > Self.heldRelease } ?? true
             let velocity = isHeld ? .zero : recognizer.velocity(in: view)
+            gesture.onChange(travel)
             gesture.onEnd(CGSize(width: velocity.x, height: velocity.y))
         case .cancelled, .failed:
             gesture.onCancel()

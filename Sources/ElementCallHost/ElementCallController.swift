@@ -12,6 +12,7 @@ import Foundation
 import MatrixRtc
 import Observation
 import SwiftUI
+import Synchronization
 
 public nonisolated enum ElementCallConnection: Equatable, Sendable {
     case idle
@@ -116,6 +117,9 @@ public final class ElementCallController {
     public private(set) var callData: ElementCallData?
     public private(set) var connection: ElementCallConnection = .idle
     public private(set) var connectedAt: Date?
+    /// Runs once, while the final roster and any failure are still available.
+    @ObservationIgnored public var onCallEnding: ((MatrixRTCEndReason) -> Void)?
+    @ObservationIgnored private var hasRemoteRingingReceipt = false
     public private(set) var isLoudspeaker = false
     /// Everywhere the call can come out of, external hardware first. Only the speaker and the
     /// receiver means the control bar shows a toggle; anything more and it offers a menu.
@@ -312,8 +316,13 @@ public final class ElementCallController {
     private var membershipTask: Task<Void, Never>?
     private var isEndingCall = false
     private var isTeardownPending = false
-    /// Pre-media work has no session identity yet; a restart in the same room is still a new call.
-    private(set) var callGeneration = UUID()
+    /// Stamp system controls on the publisher's thread before hopping to the main queue.
+    /// A restart in the same room is still a new call, even before media exists.
+    private nonisolated let generationID = Mutex(UUID())
+    nonisolated var callGeneration: UUID {
+        generationID.withLock { $0 }
+    }
+    
     private var statusTask: Task<Void, Never>?
     /// The media session's events, read for the call's size (044 R26).
     private var eventsTask: Task<Void, Never>?
@@ -375,8 +384,9 @@ public final class ElementCallController {
             .store(in: &cancellables)
         
         system.events
+            .map { @Sendable [weak self] event in (self?.callGeneration, event) }
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] event in
+            .sink { [weak self] generation, event in
                 guard let self else { return }
                 switch event {
                 case .audioSessionActivated:
@@ -384,9 +394,10 @@ public final class ElementCallController {
                 case .audioSessionDeactivated:
                     audioSessionDidDeactivate()
                 case .microphoneMuteChanged(let isMuted):
+                    guard generation == callGeneration else { return }
                     applySystemMute(isMuted)
                 case .endCallRequested(let roomID):
-                    guard roomID == room?.roomID else { return }
+                    guard generation == callGeneration, roomID == room?.roomID else { return }
                     hangUp()
                 }
             }
@@ -406,9 +417,11 @@ public final class ElementCallController {
             return
         }
         runTask?.cancel()
-        callGeneration = UUID()
+        generationID.withLock { $0 = UUID() }
+        hasRemoteRingingReceipt = false
         let generation = callGeneration
         isMediaPublicationReady = false
+        isSystemInterrupted = false
         cameraPermissionRequestID = UUID()
         isAwaitingMicrophone = false
         isCameraRefusalNoticePending = false
@@ -597,15 +610,9 @@ public final class ElementCallController {
     
     // MARK: - Media controls
     
-    /// From the UI: mutes the call and tells the system, whose echo comes back through
-    /// ``applySystemMute(_:)``.
+    /// Apply the user's choice immediately and mirror it to the system call UI.
     public func setMicrophoneMuted(_ muted: Bool) {
-        pendingMicrophoneMuted = muted
-        let generation = callGeneration
-        Task {
-            guard isCurrentCall(generation) else { return }
-            await call?.setMicrophoneMuted(muted)
-        }
+        applySystemMute(muted)
         // Only the system needs a room. The intent above is recorded either way, or a mute made
         // before the call connects is lost.
         if let roomID = room?.roomID {
@@ -613,18 +620,21 @@ public final class ElementCallController {
         }
     }
     
-    /// From the system call UI, including our own transaction echoing back. Idempotent, which is what
-    /// makes our own echo a no-op.
+    /// From the system call UI. The host filters echoes of its own mute transactions.
     ///
     /// Guarded on the intent rather than on the call, so that muting from the system UI while we are
     /// still joining survives the join the same way muting from our own controls does.
     func applySystemMute(_ muted: Bool) {
-        guard isMicrophoneMuted != muted else { return }
+        guard pendingMicrophoneMuted != muted || isMicrophoneMuted != muted else { return }
         pendingMicrophoneMuted = muted
+        guard isInCall, !isEnding, !isEndingCall, let call, !call.hasEnded,
+              !call.mutePublishingMicrophone(muted) else { return }
+        // The media session is attached but publication has not begun. It may be replaced
+        // before the queued update. The join itself always reads pendingMicrophoneMuted.
         let generation = callGeneration
         Task {
-            guard isCurrentCall(generation) else { return }
-            await call?.setMicrophoneMuted(muted)
+            guard isCurrentCall(generation), self.call === call, pendingMicrophoneMuted == muted else { return }
+            await call.setMicrophoneMuted(muted)
         }
     }
     
@@ -632,7 +642,19 @@ public final class ElementCallController {
     /// the last one turns it on with no prompt (042 R12).
     public func setCameraEnabled(_ enabled: Bool) {
         let generation = callGeneration
-        Task { await setCameraEnabled(enabled, generation: generation) }
+        guard isCurrentCall(generation) else { return }
+        cameraPermissionRequestID = UUID()
+        let requestID = cameraPermissionRequestID
+        if !enabled {
+            pendingCameraEnabled = false
+            isCameraChosenByUser = true
+            call?.requestCameraOff()
+            return
+        }
+        Task {
+            guard cameraPermissionRequestID == requestID else { return }
+            await setCameraEnabled(true, generation: generation)
+        }
     }
     
     func setCameraEnabled(_ enabled: Bool, generation: UUID, cameraAccess: (() async -> Bool)? = nil) async {
@@ -672,6 +694,7 @@ public final class ElementCallController {
     }
     
     public func switchCamera() {
+        guard isCurrentCall(callGeneration) else { return }
         do {
             try call?.switchCamera()
         } catch {
@@ -816,25 +839,51 @@ public final class ElementCallController {
     
     // MARK: - System audio session
     
-    private var isAudioSessionActive = false
+    private enum AudioSessionState {
+        case waiting, active, deactivated
+    }
+    
+    private var audioSessionState: AudioSessionState = .waiting
+    private var isSystemInterrupted = false
+    private var isMediaSuspended: Bool {
+        isSystemInterrupted || audioSessionState == .deactivated
+    }
+    
+    /// Suspends capture and playback while another call or system audio owns the device.
+    /// The host reports availability independently of CallKit's audio session callbacks.
+    public func setSystemInterrupted(_ interrupted: Bool) {
+        guard isInCall, !isEnding, !isEndingCall, isSystemInterrupted != interrupted else { return }
+        isSystemInterrupted = interrupted
+        updateMediaAvailability()
+    }
     
     /// The system activated the audio session. It may happen before or after media connects, so the
     /// engine starts from whichever comes second.
     func audioSessionDidActivate() {
-        isAudioSessionActive = true
-        startAudioIfReady()
+        audioSessionState = .active
+        updateMediaAvailability()
     }
     
     func audioSessionDidDeactivate() {
-        isAudioSessionActive = false
-        rtcCall?.stopAudio()
+        audioSessionState = .deactivated
+        updateMediaAvailability()
+    }
+    
+    private func updateMediaAvailability() {
+        guard isInCall, !isEnding, !isEndingCall else { return }
+        call?.setSystemInterrupted(isMediaSuspended)
+        if isMediaSuspended {
+            rtcCall?.stopAudio()
+        } else {
+            startAudioIfReady()
+        }
     }
     
     /// A video call is looked at, not held to an ear, so it starts on the loudspeaker. A headset
     /// still wins over both built-in outputs when one is connected. Video as the join settled it,
     /// not as the host asked: joining from a room's call button asks for video whatever is going on.
     private func startAudioIfReady() {
-        guard isAudioSessionActive, let rtcCall else { return }
+        guard isAudioEnabled, audioSessionState == .active, !isMediaSuspended, !isEnding, !isEndingCall, let rtcCall else { return }
         rtcCall.startAudio()
         if rtcCall.intent == .video, CallAudioSessionConfigurator.isBuiltInReceiver {
             setLoudspeaker(true)
@@ -908,7 +957,6 @@ public final class ElementCallController {
         adoptIntent(rtcCall.intent)
         
         follow(rtcCall, roomID: room.roomID)
-        // From the join rather than from media: the ring goes out now, and its ringback with it.
         activateAudio()
         
         let call: MatrixRTCMediaSession
@@ -1096,7 +1144,7 @@ public final class ElementCallController {
         if CallAudioSessionConfigurator.isSelfActivating {
             do {
                 try CallAudioSessionConfigurator.activate()
-                isAudioSessionActive = true
+                audioSessionState = .active
             } catch {
                 log(.error, "could not activate the audio session: \(error)")
             }
@@ -1108,6 +1156,7 @@ public final class ElementCallController {
     func installMediaSession(_ call: MatrixRTCMediaSession) {
         isMediaPublicationReady = false
         self.call = call
+        call.setSystemInterrupted(isMediaSuspended)
         observeMediaSession(call)
         bindPictureInPictureIfEnabled(call)
     }
@@ -1172,105 +1221,6 @@ public final class ElementCallController {
             guard !Task.isCancelled, self.call === call, !call.hasEnded, !isEndingCall, isInCall else { return }
             log(.warning, "could not \(enabled ? "enable" : "disable") the camera: \(error)")
             errorMessage = "The camera could not \(enabled ? "start" : "stop"). \(Self.describe(error))"
-        }
-    }
-    
-    /// The connection follows the core from the join on.
-    func followSignalling() {
-        signallingTask?.cancel()
-        let updates = rtcClient.signallingUpdates()
-        signallingTask = Task { [weak self] in
-            for await health in updates {
-                guard let self, !Task.isCancelled else { return }
-                if health != followedSignalling {
-                    log(.info, "signalling \(health)")
-                    followedSignalling = health
-                }
-            }
-        }
-    }
-    
-    func followInterruptions() {
-        interruptionsTask?.cancel()
-        interruptionsTask = Task { [weak self] in
-            while !Task.isCancelled {
-                guard let self else { return }
-                await withCheckedContinuation { continuation in
-                    withObservationTracking {
-                        self.hold(self.currentInterruptions)
-                    } onChange: {
-                        continuation.resume()
-                    }
-                }
-            }
-        }
-    }
-    
-    private var currentInterruptions: [ElementCallInterruption] {
-        ElementCallInterruption.entries(signalling: signalling, record: call?.interruptions)
-    }
-    
-    /// Publishes `entries` once something has been interrupted for the hold, and at once while
-    /// the list is already up or when nothing is.
-    private func hold(_ entries: [ElementCallInterruption]) {
-        if entries.isEmpty {
-            interruptionHoldTask?.cancel()
-            interruptionHoldTask = nil
-            if !interruptions.isEmpty {
-                interruptions = []
-            }
-        } else if !interruptions.isEmpty {
-            if entries != interruptions {
-                interruptions = entries
-            }
-        } else if interruptionHoldTask == nil {
-            interruptionHoldTask = clock.schedule(after: Self.interruptionHold) { [weak self] in
-                guard let self else { return }
-                interruptionHoldTask = nil
-                interruptions = currentInterruptions
-            }
-        }
-    }
-    
-    /// The connection follows the core from the join on.
-    func follow(_ rtcCall: MatrixRTCCall, roomID: String) {
-        let generation = callGeneration
-        apply(rtcCall.status, roomID: roomID)
-        statusTask?.cancel()
-        statusTask = Task { [weak self] in
-            for await status in rtcCall.statusUpdates {
-                guard !Task.isCancelled, let self, self.rtcCall === rtcCall, callGeneration == generation else { return }
-                apply(status, roomID: roomID)
-            }
-        }
-    }
-    
-    /// A failure is ours and is kept.
-    private func apply(_ status: MatrixRTCCallStatus, roomID: String) {
-        guard isInCall, !isEndingCall, room?.roomID == roomID else { return }
-        switch status {
-        case .connecting:
-            connection = .connectingMedia
-        case .calling(let callee, let ring, let media):
-            connection = .calling(callee: callee, ring: ring)
-            // Our own media up while it rings: a DM connects here, not at the pickup (044 R8).
-            if case .connected = media {
-                reporter.mediaConnected(memberCount: rtcCall?.memberCount ?? 0)
-            }
-        case .connected(let since, _):
-            if let call, call.isOwnMediaDegraded {
-                return
-            }
-            connection = .connected
-            reporter.mediaConnected(memberCount: rtcCall?.memberCount ?? 0)
-            // Once: `since` holds through a reconnect, and so does the system's call.
-            if connectedAt == nil {
-                connectedAt = since
-                system.reportConnected(roomID: roomID)
-            }
-        case .ended(let reason):
-            // From a different task than the status reader: teardown cancels that task.
-            beginEnding(reason)
         }
     }
     
@@ -1340,6 +1290,8 @@ public final class ElementCallController {
         isEnding = true
         let generation = callGeneration
         let endingCall = rtcCall
+        endingCall?.isRingingConfirmed = false
+        onCallEnding?(endingCall?.reachedEnd ?? reason)
         Task { [weak self] in
             guard let self, callGeneration == generation, rtcCall === endingCall else { return }
             await endCall(reason)
@@ -1435,6 +1387,9 @@ public final class ElementCallController {
         // what takes the audio session away. A failure keeps it up instead, brought back from a
         // minimized call if need be, since the reason is on the call screen (034 R27).
         let endedGeneration = callGeneration
+        if endedCall == nil {
+            system.endCall(roomID: roomID, reason: systemReason)
+        }
         isEndingCall = false
         if case .failed(.other) = connection {
             actionsSubject.send(.ended)
@@ -1449,11 +1404,11 @@ public final class ElementCallController {
         }
         if let endedCall {
             await endedCall.releaseAudio()
-        }
-        // A replacement in a different room has its own system call. Before media is joined,
-        // there is no audio suspension between notifying the host and ending the system call.
-        if endedCall == nil || callGeneration == endedGeneration || room?.roomID != roomID {
-            system.endCall(roomID: roomID, reason: systemReason)
+            if callGeneration != endedGeneration, room?.roomID == roomID {
+                system.retireReplacedCall(roomID: roomID)
+            } else {
+                system.endCall(roomID: roomID, reason: systemReason)
+            }
         }
         guard callGeneration == endedGeneration else { return }
         // Paired with the activation in `activateAudio` through the same predicate, so the two
@@ -1465,7 +1420,7 @@ public final class ElementCallController {
             // deactivation through `didDeactivate`; clearing the flag here instead would mean a
             // second call starting before that arrives never sees an activation of its own, and
             // `startAudioIfReady` would refuse to start audio for a call that is otherwise fine.
-            isAudioSessionActive = false
+            audioSessionState = .waiting
         }
     }
     
@@ -1491,8 +1446,10 @@ public final class ElementCallController {
                          call: MatrixRTCMediaSession? = nil,
                          rtcCall: MatrixRTCCall? = nil,
                          joiningFormat: MatrixRTCMembershipFormat? = nil) {
-        callGeneration = UUID()
+        generationID.withLock { $0 = UUID() }
+        hasRemoteRingingReceipt = false
         isEnding = false
+        isSystemInterrupted = false
         isEndingCall = false
         isTeardownPending = false
         self.callData = callData
@@ -1510,6 +1467,111 @@ public final class ElementCallController {
         // real one would: the camera reads as on for a video call from the moment it is joining,
         // which is what it will join with.
         pendingCameraEnabled = !callData.isAudioCall && permissions.permission(for: .camera) != .refused
+    }
+}
+
+extension ElementCallController {
+    /// The host has authenticated a peer receipt for this attempt's invitation.
+    /// The receipt can arrive before the join returns its call.
+    public func confirmRemoteRinging() {
+        guard isInCall, !isEnding, joiningIsDirect, callData?.isStartingCall == true,
+              connectedAt == nil, !hasRemoteRingingReceipt else { return }
+        hasRemoteRingingReceipt = true
+        rtcCall?.isRingingConfirmed = true
+        guard let rtcCall, case .calling(let callee, let ring, _) = rtcCall.status else { return }
+        connection = .calling(callee: callee, ring: ring)
+    }
+    
+    /// The connection follows the core from the join on.
+    func followSignalling() {
+        signallingTask?.cancel()
+        let updates = rtcClient.signallingUpdates()
+        signallingTask = Task { [weak self] in
+            for await health in updates {
+                guard let self, !Task.isCancelled else { return }
+                if health != followedSignalling {
+                    log(.info, "signalling \(health)")
+                    followedSignalling = health
+                }
+            }
+        }
+    }
+    
+    func followInterruptions() {
+        interruptionsTask?.cancel()
+        interruptionsTask = observeCallChanges { [weak self] in
+            guard let self else { return }
+            hold(currentInterruptions)
+        }
+    }
+    
+    private var currentInterruptions: [ElementCallInterruption] {
+        ElementCallInterruption.entries(signalling: signalling, record: call?.interruptions)
+    }
+    
+    /// Publishes `entries` once something has been interrupted for the hold, and at once while
+    /// the list is already up or when nothing is.
+    private func hold(_ entries: [ElementCallInterruption]) {
+        if entries.isEmpty {
+            interruptionHoldTask?.cancel()
+            interruptionHoldTask = nil
+            if !interruptions.isEmpty {
+                interruptions = []
+            }
+        } else if !interruptions.isEmpty {
+            if entries != interruptions {
+                interruptions = entries
+            }
+        } else if interruptionHoldTask == nil {
+            interruptionHoldTask = clock.schedule(after: Self.interruptionHold) { [weak self] in
+                guard let self else { return }
+                interruptionHoldTask = nil
+                interruptions = currentInterruptions
+            }
+        }
+    }
+    
+    /// The connection follows the core from the join on.
+    func follow(_ rtcCall: MatrixRTCCall, roomID: String) {
+        let generation = callGeneration
+        rtcCall.isRingingConfirmed = hasRemoteRingingReceipt
+        apply(rtcCall.status, roomID: roomID)
+        statusTask?.cancel()
+        statusTask = Task { [weak self] in
+            for await status in rtcCall.statusUpdates {
+                guard !Task.isCancelled, let self, self.rtcCall === rtcCall, callGeneration == generation else { return }
+                apply(status, roomID: roomID)
+            }
+        }
+    }
+    
+    /// A failure is ours and is kept.
+    private func apply(_ status: MatrixRTCCallStatus, roomID: String) {
+        guard isInCall, !isEnding, !isEndingCall, room?.roomID == roomID else { return }
+        switch status {
+        case .connecting:
+            connection = .connectingMedia
+        case .calling(let callee, let ring, let media):
+            connection = .calling(callee: callee, ring: hasRemoteRingingReceipt ? ring : .sending)
+            // Our own media up while it rings: a DM connects here, not at the pickup (044 R8).
+            if case .connected = media {
+                reporter.mediaConnected(memberCount: rtcCall?.memberCount ?? 0)
+            }
+        case .connected(let since, _):
+            if let call, call.isOwnMediaDegraded {
+                return
+            }
+            connection = .connected
+            reporter.mediaConnected(memberCount: rtcCall?.memberCount ?? 0)
+            // Once: `since` holds through a reconnect, and so does the system's call.
+            if connectedAt == nil {
+                connectedAt = since
+                system.reportConnected(roomID: roomID)
+            }
+        case .ended(let reason):
+            // From a different task than the status reader: teardown cancels that task.
+            beginEnding(reason)
+        }
     }
 }
 
@@ -1617,6 +1679,15 @@ private extension Clock where Duration == Swift.Duration {
             try? await sleep(until: deadline, tolerance: nil)
             guard !Task.isCancelled else { return }
             body()
+        }
+    }
+}
+
+package extension MatrixRTCRingPhase {
+    func progressLabel(isAudioCall: Bool) -> String {
+        switch self {
+        case .sending: isAudioCall ? LetroL10n.voiceCalling : LetroL10n.videoCalling
+        case .ringing: isAudioCall ? LetroL10n.voiceRinging : LetroL10n.videoRinging
         }
     }
 }

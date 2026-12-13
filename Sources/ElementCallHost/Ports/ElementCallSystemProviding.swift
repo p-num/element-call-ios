@@ -59,6 +59,8 @@ public protocol ElementCallSystemProvidingProtocol: AnyObject {
     /// microphone permission (042). End the ringing call answered for this room, if there is one,
     /// and otherwise ignore it.
     func endCall(roomID: String, reason: ElementCallEndReason)
+    /// Release the older registration without hanging up its same-room replacement.
+    func retireReplacedCall(roomID: String)
     /// Mirrors our mute state into the system call UI.
     func setMicrophoneEnabled(_ enabled: Bool, roomID: String)
     
@@ -66,5 +68,6 @@ public protocol ElementCallSystemProvidingProtocol: AnyObject {
 }
 
 public extension ElementCallSystemProvidingProtocol {
+    func retireReplacedCall(roomID: String) { }
     func reportDisconnected(roomID: String) { }
 }

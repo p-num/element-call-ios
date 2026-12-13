@@ -9,7 +9,7 @@ import XCTest
 
 /// Our own tile in a small call (spec 019), floating or inline, driven by real touches.
 ///
-/// Where it sits, how big, and which corner a release picks are `ElementCallSmallCallLayoutTests`,
+/// Where it sits, how big, and which position a release picks are `ElementCallSmallCallLayoutTests`,
 /// in process. What is here is what only a touch can answer: whether the drag reaches the tile past
 /// the stage's own taps, whether a tap on the flip button is still the button's while a drag around
 /// it is the tile's, and whether the tile's taps stop at the tile.
@@ -83,7 +83,7 @@ final class SmallCallUITests: XCTestCase {
     
     // MARK: - Dragging (R2, R21)
     
-    func testDroppingOurTileInAQuadrantMovesItToThatCorner() {
+    func testDroppingOurTileInAnotherQuadrantKeepsItThere() {
         launch("one_to_one")
         XCTAssertEqual(corner(), "bottom right", "it starts bottom right (R18)")
         
@@ -107,9 +107,11 @@ final class SmallCallUITests: XCTestCase {
     /// held still would have dropped it back at the bottom.
     func testAFlickCarriesOurTileToTheCornerItWasThrownTowards() {
         launch("one_to_one")
+        let before = ours.frame
+        ourCentre.press(forDuration: 0.1, thenDragTo: ourCentre.withOffset(CGVector(dx: 0, dy: -60)), withVelocity: .slow, thenHoldForDuration: 0.3)
+        XCTAssertTrue(eventually { abs(self.ours.frame.midY - (before.midY - 60)) < 12 })
+        
         let up = ourCentre.withOffset(CGVector(dx: 0, dy: -120))
-        ourCentre.press(forDuration: 0.1, thenDragTo: up, withVelocity: .slow, thenHoldForDuration: 0.3)
-        XCTAssertTrue(eventually { self.corner() == "bottom right" }, "a slow, short drag stays put")
         
         ourCentre.press(forDuration: 0.05, thenDragTo: up, withVelocity: .fast, thenHoldForDuration: 0)
         XCTAssertTrue(eventually { self.corner() == "top right" }, "a flick went to \(corner())")
@@ -143,8 +145,28 @@ final class SmallCallUITests: XCTestCase {
     
     // MARK: - Taps (R14, R19, R23)
     
-    /// R23: a tap on our tile does nothing, the chrome included, once the screen's wait for a
-    /// second tap is over.
+    func testSwapKeepsTheDraggedBoxInPlaceAndLetsThePeerTileDragBack() {
+        launch("one_to_one")
+        let peer = tile("bob")
+        let bounds = window.frame
+        drag(from: ourCentre, toScreen: 0.5, 0.5)
+        XCTAssertTrue(eventually { abs(self.ours.frame.midX - bounds.midX) < 12 && abs(self.ours.frame.midY - bounds.midY) < 12 })
+        let before = ours.frame
+        ours.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.3)).tap()
+        XCTAssertTrue(eventually { abs(peer.frame.width - before.width) < 1 && abs(peer.frame.midX - before.midX) < 1 && abs(peer.frame.midY - before.midY) < 1 })
+        XCTAssertTrue(app.buttons["elementCall.hangUp"].isHittable)
+        XCTAssertTrue(eventually { self.flip.isHittable && abs(self.flip.frame.midY - self.app.buttons["elementCall.minimize"].frame.midY) < 4 })
+        flip.tap()
+        XCTAssertTrue(eventually { self.flip.value as? String == "Back camera" })
+        XCTAssertEqual(peer.frame.width, before.width, accuracy: 1)
+        drag(from: peer.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)), toScreen: 0.35, 0.5)
+        XCTAssertTrue(eventually { abs(peer.frame.midX - bounds.width * 0.35) < 12 })
+        let moved = peer.frame
+        peer.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.3)).tap()
+        XCTAssertTrue(eventually { abs(self.ours.frame.width - moved.width) < 1 && abs(self.ours.frame.midX - moved.midX) < 1 })
+        XCTAssertTrue(app.buttons["elementCall.hangUp"].isHittable)
+    }
+    
     func testATapOnOurTileLeavesTheChromeAlone() {
         launch("one_to_one")
         let hangUp = app.buttons["elementCall.hangUp"]

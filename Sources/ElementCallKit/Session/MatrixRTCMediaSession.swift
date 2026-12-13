@@ -83,9 +83,21 @@ public final class MatrixRTCMediaSession {
     public private(set) var frameEncryption: [String: MatrixRTCFrameEncryptionState] = [:]
     public private(set) var isMicrophoneMuted = false
     public private(set) var isCameraEnabled = false
-    /// The system holds the camera (app backgrounded without the multitasking entitlement); the
-    /// track is muted at the transport meanwhile so peers see camera-off rather than a frozen frame.
-    public private(set) var isCameraInterrupted = false
+    private var isSystemInterrupted = false
+    private var isCameraCaptureInterrupted = false
+    /// Either the entire call or only its camera can lose access to the device.
+    public var isCameraInterrupted: Bool {
+        isCameraEnabled && (isSystemInterrupted || isCameraCaptureInterrupted)
+    }
+    
+    private var isMicrophoneSuppressed: Bool {
+        isMicrophoneMuted || isSystemInterrupted || hasEnded
+    }
+    
+    private var isCameraSuppressed: Bool {
+        !isCameraEnabled || isCameraInterrupted || hasEnded
+    }
+    
     public private(set) var isFrontCamera = true
     /// Whether a screen share is actually up.
     ///
@@ -138,8 +150,11 @@ public final class MatrixRTCMediaSession {
                 Task { @MainActor in self.videoInfos[MatrixRTCStreamRef(memberID: self.localMemberID, kind: .camera)] = info }
             }
         }
-        capturer.onInterruption = { [weak self] interrupted in
-            Task { @MainActor in await self?.handleCameraInterruption(interrupted) }
+        capturer.onInterruption = { [weak self] in
+            Task { @MainActor in
+                guard let session = self else { return }
+                await session.handleCameraInterruption(session.camera.isInterrupted)
+            }
         }
         return capturer
     }()
@@ -157,6 +172,7 @@ public final class MatrixRTCMediaSession {
     public let localVideo = LocalVideoFanOut()
     
     private var microphoneTrack: FfiLocalTrack?
+    private var isPublishingMicrophone = false
     private let localVideoMeter = VideoFrameMeter()
     private var cameraTrack: FfiLocalTrack?
     private var cameraPublication: (id: UUID, task: Task<FfiLocalTrack, any Error>)?
@@ -323,6 +339,24 @@ public final class MatrixRTCMediaSession {
         Set(order.filter { $0.id.kind == .person && $0.id.memberID != localMemberID }.map(\.id.memberID))
     }
     
+    // MARK: - Capture availability
+    
+    package func setSystemInterrupted(_ interrupted: Bool) {
+        guard !hasEnded, isSystemInterrupted != interrupted else { return }
+        isSystemInterrupted = interrupted
+        microphone.setMuted(isMicrophoneSuppressed)
+        if capturesCamera, cameraTrack != nil {
+            camera.setSuspended(interrupted)
+        }
+        // A slow transport acknowledgement for one source must not delay the other.
+        if microphoneTrack != nil {
+            Task { [weak self] in await self?.reconcileMicrophoneMute() }
+        }
+        if cameraTrack != nil {
+            Task { [weak self] in await self?.reconcileCameraMute() }
+        }
+    }
+    
     // MARK: - Microphone
     
     /// `muted` goes into the publish itself rather than being applied after it, because the controls
@@ -331,8 +365,9 @@ public final class MatrixRTCMediaSession {
     public func publishMicrophone(muted: Bool = false) async throws {
         guard microphoneTrack == nil else { return }
         guard !hasEnded, !Task.isCancelled else { throw CancellationError() }
-        isMicrophoneMuted = muted
-        microphone.setMuted(muted)
+        isPublishingMicrophone = true
+        defer { isPublishingMicrophone = false }
+        applyMicrophoneMute(muted)
         let track: FfiLocalTrack
         do {
             track = try await mediaSession.publish(options: FfiPublishOptions(kind: .microphone,
@@ -340,7 +375,7 @@ public final class MatrixRTCMediaSession {
                                                                                                           numChannels: UInt32(AudioFormat.channelCount)),
                                                                               video: nil,
                                                                               simulcast: false,
-                                                                              muted: muted,
+                                                                              muted: isMicrophoneSuppressed,
                                                                               videoCodec: .auto))
         } catch {
             throw MatrixRTCError.media("Failed to publish the microphone: \(error)")
@@ -349,24 +384,45 @@ public final class MatrixRTCMediaSession {
         microphoneTrack = track
         // Controls remain live while publication is in flight. Close the capture gate before
         // starting it and reconcile the latest choice, rather than restoring the join-time value.
-        microphone.setMuted(isMicrophoneMuted)
+        microphone.setMuted(isMicrophoneSuppressed)
         if capturesMicrophone {
             microphone.start(track: track)
         }
-        await setMicrophoneMuted(isMicrophoneMuted)
+        await reconcileMicrophoneMute()
         MatrixRTCLog.info("Publishing microphone as \(localMemberID)")
     }
     
     /// Stops handing frames over **and** tells the transport, so peers see a deliberate mute rather
     /// than a client that wedged.
     public func setMicrophoneMuted(_ muted: Bool) async {
+        guard !hasEnded else { return }
+        applyMicrophoneMute(muted)
+        await reconcileMicrophoneMute()
+    }
+    
+    /// Record the control synchronously so a same-turn resume cannot reopen the microphone.
+    /// Returns false before publication, when the controller still owns the join-time choice.
+    package func mutePublishingMicrophone(_ muted: Bool) -> Bool {
+        guard !hasEnded, microphoneTrack != nil || isPublishingMicrophone else { return false }
+        applyMicrophoneMute(muted)
+        if microphoneTrack != nil {
+            Task { [weak self] in await self?.reconcileMicrophoneMute() }
+        }
+        return true
+    }
+    
+    private func applyMicrophoneMute(_ muted: Bool) {
         isMicrophoneMuted = muted
-        microphone.setMuted(muted)
+        microphone.setMuted(isMicrophoneSuppressed)
+    }
+    
+    private func reconcileMicrophoneMute() async {
+        guard microphoneTrack != nil, !hasEnded else { return }
         var appliedMute: Bool
         repeat {
-            appliedMute = isMicrophoneMuted
+            appliedMute = isMicrophoneSuppressed
             await setTransportMuted(.microphone, muted: appliedMute)
-        } while appliedMute != isMicrophoneMuted
+        } while !hasEnded && appliedMute != isMicrophoneSuppressed
     }
     
     // MARK: - Camera
@@ -387,6 +443,7 @@ public final class MatrixRTCMediaSession {
             guard !hasEnded, !Task.isCancelled else { throw CancellationError() }
             guard requestID == cameraRequestID, requestedCameraEnabled else { return }
             if capturesCamera {
+                camera.setSuspended(isSystemInterrupted)
                 camera.setInterfaceOrientation(currentInterfaceOrientation)
                 do {
                     try camera.start(track: track)
@@ -401,29 +458,35 @@ public final class MatrixRTCMediaSession {
             if hasEnded || Task.isCancelled {
                 // A cancelled old operation must not undo a newer camera request.
                 if cameraRequestID == requestID {
-                    requestedCameraEnabled = false
-                    cameraRequestID = UUID()
-                    isCameraEnabled = false
-                    isCameraInterrupted = false
-                    if capturesCamera {
-                        camera.stop()
-                    }
+                    stopCameraCapture()
                 }
                 await reconcileCameraMute()
                 throw CancellationError()
             }
         } else {
-            // Stop handing frames over immediately, even if a publication/unmute is still awaiting
-            // the transport. Its completion reads this latest intent before starting capture.
-            isCameraEnabled = false
-            // Stopping retires this capture session, including its interruption notifications.
-            isCameraInterrupted = false
-            if capturesCamera {
-                camera.stop()
-            }
+            stopCameraCapture()
             await reconcileCameraMute()
         }
         MatrixRTCLog.info("Camera \(isCameraEnabled ? "enabled" : "disabled") for \(localMemberID)")
+    }
+    
+    /// Retire both active capture and pending starts before the caller can receive a resume.
+    package func requestCameraOff() {
+        guard !hasEnded else { return }
+        stopCameraCapture()
+        if cameraTrack != nil {
+            Task { [weak self] in await self?.reconcileCameraMute() }
+        }
+    }
+    
+    private func stopCameraCapture() {
+        cameraRequestID = UUID()
+        requestedCameraEnabled = false
+        isCameraEnabled = false
+        isCameraCaptureInterrupted = false
+        if capturesCamera {
+            camera.stop()
+        }
     }
     
     /// Concurrent enable requests share one muted publication. A later off request can keep the
@@ -463,11 +526,12 @@ public final class MatrixRTCMediaSession {
     /// A mute acknowledgement can arrive after a newer toggle. Reconcile again in that case so
     /// the final transport state agrees with the capture state, including interruptions.
     private func reconcileCameraMute() async {
-        var requestID: UUID
+        guard cameraTrack != nil, !hasEnded else { return }
+        var appliedMute: Bool
         repeat {
-            requestID = cameraRequestID
-            await setTransportMuted(.camera, muted: !isCameraEnabled || isCameraInterrupted || hasEnded)
-        } while requestID != cameraRequestID
+            appliedMute = isCameraSuppressed
+            await setTransportMuted(.camera, muted: appliedMute)
+        } while !hasEnded && appliedMute != isCameraSuppressed
     }
     
     /// Whether the device has both a front and a back camera. Without them ``switchCamera()`` falls
@@ -477,6 +541,7 @@ public final class MatrixRTCMediaSession {
     }
     
     public func switchCamera() throws {
+        guard !hasEnded, isCameraEnabled else { return }
         guard capturesCamera else {
             isFrontCamera.toggle()
             return
@@ -555,9 +620,8 @@ public final class MatrixRTCMediaSession {
     }
     
     func handleCameraInterruption(_ interrupted: Bool) async {
-        guard isCameraEnabled, isCameraInterrupted != interrupted else { return }
-        isCameraInterrupted = interrupted
-        cameraRequestID = UUID()
+        guard !hasEnded, isCameraEnabled, isCameraCaptureInterrupted != interrupted else { return }
+        isCameraCaptureInterrupted = interrupted
         // The user's camera choice stays what it was; only the transport state follows the interruption.
         await reconcileCameraMute()
     }
@@ -902,9 +966,7 @@ public final class MatrixRTCMediaSession {
     
     public func disconnect() async {
         hasEnded = true
-        requestedCameraEnabled = false
-        cameraRequestID = UUID()
-        isCameraEnabled = false
+        stopCameraCapture()
         cameraPublication?.task.cancel()
         // First: everything below tears the call down, and none of it may sound like people leaving.
         joinLeaveSoundPolicy.silence()
@@ -919,9 +981,6 @@ public final class MatrixRTCMediaSession {
         audioLevelFlush?.cancel()
         audioLevelFlush = nil
         microphone.stop()
-        if capturesCamera {
-            camera.stop()
-        }
         await screenShare.stop()
         playbackSinks.values.forEach { $0.stop() }
         playbackSinks.removeAll()

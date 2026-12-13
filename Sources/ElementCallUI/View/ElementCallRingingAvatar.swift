@@ -21,9 +21,18 @@ struct ElementCallRingingAvatar: View {
     let callee: ElementCallMemberProfile
     /// The room's name, which in a direct chat is the other person's, until their profile loads.
     let fallbackName: String
+    let connection: ElementCallConnection
     
     private var name: String {
         callee.displayName ?? fallbackName
+    }
+    
+    private var accessibilityName: String {
+        if case .calling(_, .ringing) = connection {
+            LetroL10n.a11yRinging(name)
+        } else {
+            L10n.a11yCalling(name)
+        }
     }
     
     var body: some View {
@@ -36,6 +45,6 @@ struct ElementCallRingingAvatar: View {
             .ignoresSafeArea()
             .allowsHitTesting(false)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(L10n.a11yCalling(name))
+            .accessibilityLabel(accessibilityName)
     }
 }

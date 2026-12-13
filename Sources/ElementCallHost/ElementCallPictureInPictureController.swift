@@ -126,19 +126,11 @@ final class ElementCallPictureInPictureController: NSObject, AVPictureInPictureC
     /// another, and CallKit's island already covers that case.
     private func observeAutomaticStart() {
         automaticStartTask?.cancel()
-        automaticStartTask = Task { [weak self] in
-            while !Task.isCancelled {
-                guard let self else { return }
-                await withCheckedContinuation { continuation in
-                    withObservationTracking {
-                        let hasVideo = self.call?.hasVideo ?? false
-                        let audioQualifies = self.automaticStartIncludesAudioCalls && self.call != nil
-                        self.pictureInPictureController?.canStartPictureInPictureAutomaticallyFromInline = hasVideo || audioQualifies
-                    } onChange: {
-                        continuation.resume()
-                    }
-                }
-            }
+        automaticStartTask = observeCallChanges { [weak self] in
+            guard let self else { return }
+            let hasVideo = call?.hasVideo ?? false
+            let audioQualifies = automaticStartIncludesAudioCalls && call != nil
+            pictureInPictureController?.canStartPictureInPictureAutomaticallyFromInline = hasVideo || audioQualifies
         }
     }
     
@@ -309,17 +301,8 @@ final class ElementCallPictureInPictureController: NSObject, AVPictureInPictureC
     /// Follows the call's video state while the window is up, switching what it shows.
     private func observeVideoSource() {
         observationTask?.cancel()
-        observationTask = Task { [weak self] in
-            while !Task.isCancelled {
-                guard let self else { return }
-                await withCheckedContinuation { continuation in
-                    withObservationTracking {
-                        self.updateVideoSource()
-                    } onChange: {
-                        continuation.resume()
-                    }
-                }
-            }
+        observationTask = observeCallChanges { [weak self] in
+            self?.updateVideoSource()
         }
     }
     
@@ -360,5 +343,23 @@ final class ElementCallPictureInPictureController: NSObject, AVPictureInPictureC
         }
         self.attached = nil
         videoView.clear()
+    }
+}
+
+/// Cancellation must finish the wait even if the old call never produces another change.
+@MainActor
+func observeCallChanges(_ update: @escaping @MainActor () -> Void) -> Task<Void, Never> {
+    Task {
+        let (changes, signal) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        defer { signal.finish() }
+        signal.yield()
+        for await _ in changes {
+            guard !Task.isCancelled else { return }
+            withObservationTracking {
+                update()
+            } onChange: {
+                signal.yield()
+            }
+        }
     }
 }

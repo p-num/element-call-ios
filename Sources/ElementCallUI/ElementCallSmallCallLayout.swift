@@ -7,7 +7,6 @@
 
 import ElementCallKit
 import SwiftUI
-import UIKit
 
 /// The corner our own floating tile sits in (019 R18, R20). Physical rather than leading and
 /// trailing: a right-to-left locale does not mirror it.
@@ -95,6 +94,7 @@ enum ElementCallSmallCallLayout {
         let isFloating = own != nil && remote.count <= 1
         let isOwnTileShown = own.map { isFloatingTileShown(hasVideo: $0.hasVideo, isAlone: remote.isEmpty, isDirect: input.isDirect) } ?? false
         
+        var floating = own
         var placements = [ElementCallTilePlacement]()
         func place(_ tile: ElementCallTile, _ frame: CGRect, _ appearance: ElementCallTileAppearance, zIndex: Double = 0, fit: ElementCallTileFit = .standard) {
             placements.append(ElementCallTilePlacement(tile: tile,
@@ -111,7 +111,12 @@ enum ElementCallSmallCallLayout {
             // R3: only us, floating in our corner, so the tile stays put when someone arrives.
         } else if remote.count == 1 {
             // R4: filled, except a landscape picture on a portrait stage, which is shown whole.
-            place(remote[0], fullBleedFrame(metrics), .fullBleed, fit: metrics.isLandscape ? .standard : .fitWhenLandscape)
+            var main = remote[0]
+            if let own, own.hasVideo, input.swappedPeerID == main.id {
+                floating = main
+                main = own
+            }
+            place(main, fullBleedFrame(metrics), .fullBleed, fit: metrics.isLandscape ? .standard : .fitWhenLandscape)
         } else {
             let inline = (own.map { [$0] } ?? []) + remote
             let frames = metrics.isLandscape
@@ -122,15 +127,13 @@ enum ElementCallSmallCallLayout {
             }
         }
         
-        if isFloating, isOwnTileShown, let own {
+        if isFloating, isOwnTileShown, let own, let floating {
+            // Keep the same box when the peer has a different aspect or no camera.
             let size = floatingSize(hasVideo: own.hasVideo, videoAspect: input.ownVideoAspect, isLandscape: metrics.isLandscape)
-            place(own, floatingFrame(corner: input.ownCorner, size: size, metrics: metrics, insets: input.floatingInsets), .floating, zIndex: floatingZIndex)
+            let frame = floatingFrame(position: input.floatingPosition, size: size, metrics: metrics, insets: input.floatingInsets)
+            place(floating, frame, .floating, zIndex: floatingZIndex)
         }
         
-        // R27: remote tiles by arrival, then ourselves; ourselves first when drawn first. A hidden
-        // floating tile is not on the stage, so a screen reader skips it.
-        let ownID = own.map { isFloating && !isOwnTileShown ? [] : [$0.id] } ?? []
-        let remoteIDs = remote.map(\.id)
         return ElementCallStageLayout(placements: placements,
                                       contentHeight: viewport.height,
                                       viewport: viewport,
@@ -140,7 +143,7 @@ enum ElementCallSmallCallLayout {
                                       // Named, or nothing would stop drawing what it no longer shows.
                                       hiddenTileIDs: isFloating && !isOwnTileShown ? Set(own.map { [$0.id] } ?? []) : [],
                                       isStatic: true,
-                                      readingOrder: isFloating ? remoteIDs + ownID : ownID + remoteIDs)
+                                      readingOrder: placements.map(\.id))
     }
     
     /// The remote person tiles, in the order given.
@@ -229,47 +232,43 @@ enum ElementCallSmallCallLayout {
         return isLandscapePicture ? floatingLandscapeSize : floatingPortraitSize
     }
     
-    /// Where the floating tile's frame may be: inside the cards' margins, and clear of whatever
-    /// chrome is showing at the top and the bottom (R19). Its corners are the four snap points, and
-    /// a drag cannot take the tile outside it (R21).
     static func floatingBounds(metrics: ElementCallStageLayout.Metrics, insets: FloatingInsets) -> CGRect {
         let top = insets.top + floatingMargin
         let bottom = metrics.safeBottom - insets.bottom - floatingMargin
-        return CGRect(x: metrics.cardsLeading, y: top, width: metrics.cardsWidth, height: bottom - top)
+        return CGRect(x: metrics.cardsLeading, y: top, width: max(0, metrics.cardsWidth), height: max(0, bottom - top))
     }
     
-    static func floatingFrame(corner: ElementCallOwnTileCorner, size: CGSize, metrics: ElementCallStageLayout.Metrics, insets: FloatingInsets) -> CGRect {
+    static func floatingFrame(position: ElementCallFloatingPosition, size: CGSize, metrics: ElementCallStageLayout.Metrics, insets: FloatingInsets) -> CGRect {
         let bounds = floatingBounds(metrics: metrics, insets: insets)
-        return CGRect(x: corner.isLeft ? bounds.minX : bounds.maxX - size.width,
-                      y: corner.isTop ? bounds.minY : bounds.maxY - size.height,
-                      width: size.width,
-                      height: size.height)
+        let scale = min(1, bounds.width / size.width, bounds.height / size.height)
+        let width = min(bounds.width, size.width * scale)
+        let height = min(bounds.height, size.height * scale)
+        return CGRect(x: bounds.minX + position.x * (bounds.width - width),
+                      y: bounds.minY + position.y * (bounds.height - height),
+                      width: width,
+                      height: height)
     }
     
-    /// The corner whose quadrant the tile's centre was released in (R21).
-    static func nearestCorner(to center: CGPoint, in bounds: CGRect) -> ElementCallOwnTileCorner {
-        switch (center.y < bounds.midY, center.x < bounds.midX) {
-        case (true, true): .topLeft
-        case (true, false): .topRight
-        case (false, true): .bottomLeft
-        case (false, false): .bottomRight
+    /// UIKit reports points per second. A flick carries the slower axis for 160 ms.
+    static func releasePosition(frame: CGRect, velocity: CGSize, in bounds: CGRect) -> ElementCallFloatingPosition {
+        let isFlick = hypot(velocity.width, velocity.height) >= 450
+        func ratio(_ offset: CGFloat, travel: CGFloat, speed: CGFloat) -> CGFloat {
+            if isFlick, abs(speed) >= 250 {
+                return speed > 0 ? 1 : 0
+            }
+            guard travel.isFinite, travel > 0 else { return 1 }
+            // Clamp before testing the magnets. When they overlap, the minimum edge wins.
+            let projected = min(travel, max(0, offset + (isFlick ? speed * 0.16 : 0)))
+            if projected <= 24 {
+                return 0
+            }
+            if travel - projected <= 24 {
+                return 1
+            }
+            return projected / travel
         }
-    }
-    
-    /// The corner a released tile goes to (R21): the one nearest where it would coast to from the
-    /// finger's velocity, so a flick towards a corner reaches it from wherever it was let go. A slow
-    /// release projects almost nowhere, and is the corner of the quadrant it was dropped in.
-    static func releaseCorner(center: CGPoint, velocity: CGSize, in bounds: CGRect) -> ElementCallOwnTileCorner {
-        nearestCorner(to: CGPoint(x: center.x + projectedDistance(velocity.width),
-                                  y: center.y + projectedDistance(velocity.height)),
-                      in: bounds)
-    }
-    
-    /// How far something moving at `velocity` points per second coasts before it stops, at the
-    /// rate a scroll view decelerates. The projection Apple's own fluid interfaces use for a flick.
-    static func projectedDistance(_ velocity: CGFloat) -> CGFloat {
-        let rate = UIScrollView.DecelerationRate.normal.rawValue
-        return velocity / 1000 * rate / (1 - rate)
+        return ElementCallFloatingPosition(x: ratio(frame.minX - bounds.minX, travel: bounds.width - frame.width, speed: velocity.width),
+                                           y: ratio(frame.minY - bounds.minY, travel: bounds.height - frame.height, speed: velocity.height))
     }
     
     /// A drag's translation, held so the whole tile stays inside the bounds (R21).

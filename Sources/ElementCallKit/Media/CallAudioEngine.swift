@@ -44,7 +44,13 @@ final nonisolated class CallAudioEngine: @unchecked Sendable {
     private var sourceNodes = [String: AVAudioSourceNode]()
     private var soundEffectBlock: SourceRenderBlock?
     private var soundEffectNode: AVAudioSourceNode?
-    private var isRunning = false
+    /// An activation can precede the hardware publishing its new input format.
+    /// Only an explicit stop retires a start waiting for that configuration change.
+    private enum RunState {
+        case stopped, waitingForInput, running
+    }
+    
+    private var runState: RunState = .stopped
     private var configurationObserver: NSObjectProtocol?
     
     /// Boxed rather than stored bare for the reason given in AGENTS.md: a function value copied in
@@ -152,9 +158,8 @@ final nonisolated class CallAudioEngine: @unchecked Sendable {
     /// Call from CallKit's `didDeactivate`; the session itself is CallKit's to deactivate.
     func stop() {
         queue.async { [weak self] in
-            guard let self, isRunning else { return }
-            engine.stop()
-            isRunning = false
+            guard let self else { return }
+            stopNow()
             MatrixRTCLog.info("Audio engine stopped")
         }
     }
@@ -168,11 +173,8 @@ final nonisolated class CallAudioEngine: @unchecked Sendable {
     func releaseMedia() {
         queue.async { [weak self] in
             guard let self else { return }
-            let wasRunning = isRunning
-            if isRunning {
-                engine.stop()
-                isRunning = false
-            }
+            let wasRunning = runState == .running
+            stopNow()
             if let sinkNode {
                 engine.detach(sinkNode)
                 self.sinkNode = nil
@@ -198,10 +200,7 @@ final nonisolated class CallAudioEngine: @unchecked Sendable {
     func shutdown() {
         queue.async { [weak self] in
             guard let self else { return }
-            if isRunning {
-                engine.stop()
-                isRunning = false
-            }
+            stopNow()
             if let sinkNode {
                 engine.detach(sinkNode)
                 self.sinkNode = nil
@@ -229,18 +228,28 @@ final nonisolated class CallAudioEngine: @unchecked Sendable {
         return InputStreamFormat(engine.inputNode.outputFormat(forBus: 0))
     }
     
+    private func stopNow() {
+        dispatchPrecondition(condition: .onQueue(queue))
+        if runState == .running {
+            engine.stop()
+        }
+        runState = .stopped
+    }
+    
     private func startNow() {
         dispatchPrecondition(condition: .onQueue(queue))
-        guard !isRunning else { return }
+        guard runState != .running else { return }
         // Checked before *any* graph mutation, not just the input connect: the mixer-to-output
         // connect below is the same unprotected Objective-C call and fails the same way. Bailing
         // whole is also the honest answer -- with no session there is nothing to play out of
-        // either. `isRunning` stays false, so the next startAudioIfReady retries.
+        // either. A format change can arrive without another CallKit activation.
         let hardware = hardwareInputFormat
         guard hardware.isUsable else {
-            MatrixRTCLog.warning("Audio session is not active (input format \(hardware)); not starting the engine")
+            runState = .waitingForInput
+            MatrixRTCLog.warning("Waiting for a usable audio input format (\(hardware))")
             return
         }
+        runState = .stopped
         if !isVoiceProcessingConfigured {
             // Voice processing (AEC/AGC/NS) must be enabled before prepare(), and only once the
             // session is active or the input format reads as 0 Hz.
@@ -274,7 +283,7 @@ final nonisolated class CallAudioEngine: @unchecked Sendable {
             MatrixRTCLog.error("Failed starting the audio engine: \(error)")
             return
         }
-        isRunning = true
+        runState = .running
         // The hardware format is only real once the engine is running, and a restart after a route
         // change lands here with a different one.
         let format = engine.inputNode.outputFormat(forBus: 0)
@@ -284,9 +293,8 @@ final nonisolated class CallAudioEngine: @unchecked Sendable {
     
     private func restart() {
         queue.async { [weak self] in
-            guard let self, isRunning else { return }
-            engine.stop()
-            isRunning = false
+            guard let self, runState != .stopped else { return }
+            stopNow()
             // One hop, so two notifications in quick succession cannot interleave a stop with a
             // start and leave the engine down.
             startNow()

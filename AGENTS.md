@@ -326,9 +326,9 @@ otherwise. Both are pure arithmetic producing the same `ElementCallStageLayout`,
   view model sets the core's ranking threshold (`ElementCallSmallCallLayout.rankingThreshold`) to
   every remote tile the layout can hold. Above it the core ranks by activity, so a threshold that
   fell below the layout's size would move people whenever someone talks. Never re-sort `tiles`.
-- **Our floating tile's corner is the context's** (`ownTileCorner`), since the stage unmounts while
-  minimized. Corners are physical: a right-to-left locale mirrors the stage's positions, and
-  `ElementCallStage.drawnFrame` mirrors our tile back.
+- **The screen context owns the floating tile's normalized position and swapped peer.** The stage
+  unmounts while minimized. Positions are physical, so `ElementCallStage.drawnFrame` compensates for
+  right-to-left layout. Swapping exchanges placements and preserves the tile identities.
 
 ## Releasing
 

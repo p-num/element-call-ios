@@ -15,7 +15,14 @@ import SwiftUI
 @Observable
 @MainActor
 public final class ElementCallScreenContext {
-    public fileprivate(set) var viewState: ElementCallScreenViewState
+    public fileprivate(set) var viewState: ElementCallScreenViewState {
+        didSet {
+            if let swappedPeerID, swappedPeerID != viewState.swappablePeerID {
+                self.swappedPeerID = nil
+            }
+        }
+    }
+    
     /// Bound by the screen, so an alert shows once and clears itself.
     public var alertInfo: ElementCallAlert?
     /// The tile filling the screen, if any. Written by the view, like `alertInfo` above and unlike
@@ -42,10 +49,30 @@ public final class ElementCallScreenContext {
         }
     }
     
-    /// The corner our own floating tile is in (019 R18, R20). A way of looking, like the tile full
-    /// screen, so it lives here rather than in `viewState`: it outlives rotation, the grid and
-    /// minimizing, and only the end of the call puts it back.
-    public var ownTileCorner: ElementCallOwnTileCorner = .bottomRight
+    /// The stage unmounts while minimized, so the position and the selected peer live here.
+    var floatingPosition = ElementCallFloatingPosition(.bottomRight)
+    private(set) var swappedPeerID: MatrixRTCTileID?
+    
+    /// Existing hosts can still place the tile in a corner. Free positions report their quadrant.
+    public var ownTileCorner: ElementCallOwnTileCorner {
+        get {
+            if floatingPosition.y < 0.5 {
+                return floatingPosition.x < 0.5 ? .topLeft : .topRight
+            }
+            return floatingPosition.x < 0.5 ? .bottomLeft : .bottomRight
+        }
+        set { floatingPosition = .init(newValue) }
+    }
+    
+    var showsCameraSwitchInHeader: Bool {
+        swappedPeerID != nil && viewState.canSwitchCamera
+    }
+    
+    func tapFloatingTile(_ tileID: MatrixRTCTileID) {
+        guard viewState.isMaximized, fullscreenTileID == nil, let peerID = viewState.swappablePeerID,
+              tileID == (swappedPeerID ?? viewState.tiles.first?.id) else { return }
+        swappedPeerID = swappedPeerID == nil ? peerID : nil
+    }
     
     /// Whether the full-screen chrome is up. Down to begin with, so entering full screen is the
     /// picture and nothing else, and a single tap brings the controls back.
@@ -184,6 +211,15 @@ public final class ElementCallScreenContext {
     }
 }
 
+extension ElementCallScreenViewState {
+    var swappablePeerID: MatrixRTCTileID? {
+        guard connection == .connected, isCameraEnabled, tiles.count == 2,
+              let own = tiles.first, own.isLocal, own.hasVideo, !own.isScreenShare,
+              let peer = tiles.last, !peer.isLocal, !peer.isScreenShare, peer.userID != own.userID else { return nil }
+        return peer.id
+    }
+}
+
 /// One request to scroll the stage. See ``ElementCallScreenContext/scrollRequest``.
 public nonisolated struct ElementCallScrollRequest: Equatable, Sendable {
     public let offset: CGFloat
@@ -238,6 +274,7 @@ public final class ElementCallScreenViewModel {
         // has to be true before the first render: refresh() runs inside observe()'s Task, which has
         // not happened yet when a preview or a snapshot draws, and a control gated on one of these
         // would be missing from that first frame.
+        updateProgress(in: &context.viewState)
         context.viewState.isDeveloperModeEnabled = controller.options.isDeveloperModeEnabled
         context.viewState.isScreenSharingEnabled = controller.options.isScreenSharingEnabled
         context.viewState.canSwitchCamera = MatrixRTCMediaSession.canSwitchCamera
@@ -375,16 +412,21 @@ public final class ElementCallScreenViewModel {
         return profiles[userID]?.displayName ?? userID
     }
     
+    private func updateProgress(in state: inout ElementCallScreenViewState) {
+        state.connection = controller.connection
+        state.isStartingCall = controller.callData?.isStartingCall == true
+        state.isAudioCall = controller.callData?.isAudioCall ?? false
+        state.connectedAt = controller.connectedAt
+    }
+    
     private func refresh() {
         var state = context.viewState
-        state.connection = controller.connection
-        state.isAudioCall = controller.callData?.isAudioCall ?? false
+        updateProgress(in: &state)
         state.callee = if case .calling(let callee, _) = controller.connection {
             profiles[callee] ?? ElementCallMemberProfile(userID: callee, displayName: nil, avatarURL: nil)
         } else {
             nil
         }
-        state.connectedAt = controller.connectedAt
         state.audioOutputs = controller.audioOutputs
         state.audioOutput = controller.audioOutput
         state.isTileStatsVisible = controller.isTileStatsVisible
@@ -436,8 +478,8 @@ public final class ElementCallScreenViewModel {
             state.smallCallSpeakerID = nil
             // Only on a change: Observation notifies on every set, and this runs on every wake
             // while there is no call.
-            if context.ownTileCorner != .bottomRight {
-                context.ownTileCorner = .bottomRight
+            if context.floatingPosition != .init(.bottomRight) {
+                context.floatingPosition = .init(.bottomRight)
             }
             lastSpeakerID = nil
             controller.setSpotlightTile(nil)
@@ -461,7 +503,7 @@ public final class ElementCallScreenViewModel {
                                  profiles: profiles,
                                  youLabel: L10n.you,
                                  isLocalMicrophoneMuted: call.isMicrophoneMuted,
-                                 localHasVideo: call.isCameraEnabled,
+                                 localHasVideo: call.isCameraEnabled && !call.isCameraInterrupted,
                                  missingKeys: call.membersMissingKeys,
                                  // The flag is read before any stats, so that with the overlay down
                                  // none of them enters this method's observation access list.

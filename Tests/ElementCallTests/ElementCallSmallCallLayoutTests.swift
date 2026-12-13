@@ -5,7 +5,8 @@
 // Please see LICENSE files in the repository root for full details.
 //
 
-import ElementCallKit
+@testable import ElementCallHost
+@testable import ElementCallKit
 @testable import ElementCallUI
 import Foundation
 import Testing
@@ -54,7 +55,7 @@ struct ElementCallSmallCallLayoutTests {
         return Layout.arrange(.init(tiles: tiles,
                                     metrics: metrics,
                                     speakerID: speaker,
-                                    ownCorner: corner,
+                                    floatingPosition: .init(corner),
                                     floatingInsets: insets),
                               viewport: viewport)
     }
@@ -104,7 +105,7 @@ struct ElementCallSmallCallLayoutTests {
             let layout = arrange([], metrics: metrics)
             let own = try placement(of: me, in: layout)
             #expect(own.appearance == .floating)
-            #expect(own.frame == Layout.floatingFrame(corner: .bottomRight, size: own.frame.size, metrics: metrics, insets: Self.chromeShown))
+            #expect(own.frame == Layout.floatingFrame(position: .init(.bottomRight), size: own.frame.size, metrics: metrics, insets: Self.chromeShown))
             #expect(layout.placements.count == 1)
             #expect(layout.isStatic)
             #expect(layout.readingOrder == [me.id])
@@ -288,43 +289,159 @@ struct ElementCallSmallCallLayoutTests {
     func theFloatingTileSitsInItsCornerClearOfTheChrome() {
         let size = Layout.floatingPortraitSize
         let metrics = Self.iPhone17
-        let bottomRight = Layout.floatingFrame(corner: .bottomRight, size: size, metrics: metrics, insets: Self.chromeShown)
+        let bottomRight = Layout.floatingFrame(position: .init(.bottomRight), size: size, metrics: metrics, insets: Self.chromeShown)
         #expect(bottomRight.maxX == 386 && bottomRight.maxY == 622)
         #expect(bottomRight.size == size)
-        #expect(Layout.floatingFrame(corner: .bottomRight, size: size, metrics: metrics, insets: .zero).maxY == metrics.safeBottom - 16)
-        #expect(Layout.floatingFrame(corner: .topLeft, size: size, metrics: metrics, insets: .init(top: 60, bottom: 84)).origin == CGPoint(x: 16, y: 76))
+        #expect(Layout.floatingFrame(position: .init(.bottomRight), size: size, metrics: metrics, insets: .zero).maxY == metrics.safeBottom - 16)
+        #expect(Layout.floatingFrame(position: .init(.topLeft), size: size, metrics: metrics, insets: .init(top: 60, bottom: 84)).origin == CGPoint(x: 16, y: 76))
     }
     
-    /// R21: released, the tile goes to the corner of the quadrant its centre is in, and a drag
-    /// stops at the edges.
     @Test
-    func aReleaseSnapsToTheNearestCornerAndADragStopsAtTheEdge() {
+    func aDragStopsAtTheEdge() {
         let bounds = CGRect(x: 16, y: 16, width: 370, height: 600)
-        #expect(Layout.nearestCorner(to: CGPoint(x: 100, y: 100), in: bounds) == .topLeft)
-        #expect(Layout.nearestCorner(to: CGPoint(x: 300, y: 100), in: bounds) == .topRight)
-        #expect(Layout.nearestCorner(to: CGPoint(x: 100, y: 500), in: bounds) == .bottomLeft)
-        #expect(Layout.nearestCorner(to: CGPoint(x: 300, y: 500), in: bounds) == .bottomRight)
-        
         let frame = CGRect(x: 246, y: 406, width: 140, height: 210)
         #expect(Layout.clampedDrag(CGSize(width: 500, height: 500), from: frame, in: bounds) == .zero)
         #expect(Layout.clampedDrag(CGSize(width: -1000, height: -1000), from: frame, in: bounds) == CGSize(width: -230, height: -390))
         #expect(Layout.clampedDrag(CGSize(width: -10, height: 0), from: frame, in: bounds) == CGSize(width: -10, height: 0))
     }
     
-    /// R21 with inertia: a flick goes to the corner it was thrown towards, a slow release stays in
-    /// the quadrant it was dropped in.
+    private func drop(_ x: CGFloat, _ y: CGFloat, velocityX: CGFloat = 0, velocityY: CGFloat = 0) -> ElementCallFloatingPosition {
+        Layout.releasePosition(frame: CGRect(x: x, y: y, width: 100, height: 150),
+                               velocity: CGSize(width: velocityX, height: velocityY),
+                               in: CGRect(x: 16, y: 60, width: 400, height: 750))
+    }
+    
     @Test
-    func aFlickCarriesTheTileToTheCornerItWasThrownTowards() {
-        let bounds = CGRect(x: 16, y: 16, width: 370, height: 600)
-        let bottomRight = CGPoint(x: 300, y: 500)
-        // Barely moving: where it was let go.
-        #expect(Layout.releaseCorner(center: bottomRight, velocity: CGSize(width: 0, height: -50), in: bounds) == .bottomRight)
-        // Flicked upwards from the bottom half: the top corner on the same side.
-        #expect(Layout.releaseCorner(center: bottomRight, velocity: CGSize(width: 0, height: -1500), in: bounds) == .topRight)
-        // Flicked up and to the left: the far corner.
-        #expect(Layout.releaseCorner(center: bottomRight, velocity: CGSize(width: -1500, height: -1500), in: bounds) == .topLeft)
-        // About half a second of coasting, as a scroll view's normal rate gives.
-        #expect(abs(Layout.projectedDistance(1000) - 499) < 1)
+    func deliberateDropsStayFreeExceptWithinTwentyFourPointsOfEachEdge() {
+        #expect(drop(166, 360, velocityX: 50, velocityY: -20) == .init(x: 0.5, y: 0.5))
+        #expect(drop(40, 360) == .init(x: 0, y: 0.5))
+        #expect(drop(292, 360) == .init(x: 1, y: 0.5))
+        #expect(drop(116, 84) == .init(x: 1.0 / 3, y: 0))
+        #expect(drop(166, 636) == .init(x: 0.5, y: 1))
+        #expect(drop(41, 85).x > 0 && drop(41, 85).y > 0)
+        #expect(drop(26, 648).corner == .bottomLeft)
+        #expect(drop(-100, 2000).corner == .bottomLeft)
+        #expect(drop(166, 360).corner == nil)
+    }
+    
+    @Test
+    func flicksUseSpeedThenEachAxisAndProjectTheOtherAxisFor160Milliseconds() {
+        #expect(drop(166, 360, velocityX: 449) == .init(x: 0.5, y: 0.5))
+        #expect(drop(166, 360, velocityX: 450) == .init(x: 1, y: 0.5))
+        #expect(drop(166, 360, velocityX: -360, velocityY: -270).corner == .topLeft)
+        #expect(drop(166, 360, velocityX: -400, velocityY: -250).corner == .topLeft)
+        #expect(drop(166, 360, velocityX: 450, velocityY: 150) == .init(x: 1, y: 0.54))
+        #expect(drop(166, 100, velocityX: -700, velocityY: -100).corner == .topLeft)
+        #expect(drop(166, 360, velocityX: -800, velocityY: 600).corner == .bottomLeft)
+    }
+    
+    @Test
+    func positionSurvivesChangesInSafeAreaChromeAndOrientation() {
+        let position = ElementCallFloatingPosition(x: 0.25, y: 0.7)
+        for metrics in [Self.iPhone17, Self.landscape] {
+            let size = Layout.floatingSize(hasVideo: true, videoAspect: nil, isLandscape: metrics.isLandscape)
+            for insets in [Self.chromeShown, .zero, .init(top: 64, bottom: 84)] {
+                let frame = Layout.floatingFrame(position: position, size: size, metrics: metrics, insets: insets)
+                let bounds = Layout.floatingBounds(metrics: metrics, insets: insets)
+                #expect(bounds.contains(frame))
+                #expect(close(frame.minX, bounds.minX + 0.25 * (bounds.width - frame.width)))
+                #expect(close(frame.minY, bounds.minY + 0.7 * (bounds.height - frame.height)))
+            }
+        }
+    }
+    
+    @Test
+    func collapsedTravelHasAFiniteFallbackAndTheTileFitsATinyStage() {
+        let frame = CGRect(x: 16, y: 60, width: 100, height: 150)
+        #expect(Layout.releasePosition(frame: frame, velocity: .zero, in: frame).corner == .bottomRight)
+        let narrow = CGRect(x: 16, y: 60, width: 124, height: 750)
+        let flick = CGSize(width: 200, height: 500)
+        #expect(Layout.releasePosition(frame: frame, velocity: flick, in: narrow).corner == .bottomLeft)
+        let metrics = ElementCallStageLayout.Metrics(area: CGSize(width: 96, height: 200), bottomInset: 20, controlsClearance: 84)
+        let tiny = Layout.floatingFrame(position: .init(.bottomRight), size: frame.size, metrics: metrics, insets: Self.chromeShown)
+        #expect(Layout.floatingBounds(metrics: metrics, insets: Self.chromeShown).contains(tiny))
+        #expect(tiny.width > 0 && tiny.height > 0)
+    }
+    
+    @Test
+    func tappingTheFloatingTileExchangesFramesWithoutChangingIdentityPositionOrChrome() throws {
+        let peer = Fixtures.tile("Bob")
+        var state = Fixtures.connected(tiles: [me, peer], isDirect: true)
+        state.isCameraEnabled = true
+        state.canSwitchCamera = true
+        let context = ElementCallScreenContext.preview(state: state)
+        #expect(!context.showsCameraSwitchInHeader)
+        let position = ElementCallFloatingPosition(x: 0.38, y: 0.62)
+        context.floatingPosition = position
+        let chrome = context.stageChrome.isVisible
+        func layout() -> ElementCallStageLayout {
+            ElementCallStageLayout.compute(.init(tiles: state.tiles, metrics: Self.iPhone17,
+                                                 floatingPosition: context.floatingPosition, swappedPeerID: context.swappedPeerID))
+        }
+        let initial = layout()
+        context.tapFloatingTile(me.id)
+        let swapped = layout()
+        #expect(context.showsCameraSwitchInHeader)
+        let floating = try frame(of: me, in: initial)
+        let main = try frame(of: peer, in: initial)
+        #expect(try frame(of: peer, in: swapped) == floating)
+        #expect(try frame(of: me, in: swapped) == main)
+        #expect(try placement(of: peer, in: swapped).appearance == .floating)
+        #expect(try placement(of: peer, in: swapped).orderIndex == 0)
+        #expect(try placement(of: me, in: swapped).appearance == .fullBleed)
+        #expect(swapped.readingOrder == [me.id, peer.id])
+        #expect(swapped.pictureInPictureTileID == peer.id)
+        context.tapFloatingTile(me.id)
+        #expect(context.swappedPeerID == peer.id)
+        context.tapFloatingTile(peer.id)
+        #expect(layout() == initial)
+        #expect(!context.showsCameraSwitchInHeader)
+        #expect(context.floatingPosition == position)
+        #expect(context.stageChrome.isVisible == chrome)
+    }
+    
+    @Test
+    func turningTheCameraOffForgetsTheSwapButKeepsTheDrop() {
+        let peer = Fixtures.tile("Bob")
+        var state = Fixtures.connected(tiles: [me, peer])
+        state.isCameraEnabled = true
+        let context = ElementCallScreenContext.harness(state: state)
+        context.floatingPosition = .init(x: 0.3, y: 0.4)
+        context.tapFloatingTile(me.id)
+        #expect(context.swappedPeerID == peer.id)
+        context.send(viewAction: .toggleCamera)
+        #expect(context.swappedPeerID == nil)
+        context.tapFloatingTile(me.id)
+        #expect(context.swappedPeerID == nil)
+        context.send(viewAction: .toggleCamera)
+        #expect(context.swappedPeerID == nil)
+        #expect(context.floatingPosition == .init(x: 0.3, y: 0.4))
+    }
+    
+    @Test
+    func onlyALivePairWithLocalVideoCanSwap() {
+        let peer = Fixtures.tile("Bob")
+        var state = Fixtures.connected(tiles: [me, peer])
+        state.isCameraEnabled = true
+        #expect(state.swappablePeerID == peer.id)
+        let context = ElementCallScreenContext.preview(state: state)
+        context.fullscreenTileID = peer.id
+        context.tapFloatingTile(me.id)
+        #expect(context.swappedPeerID == nil)
+        state.isMaximized = false
+        let minimized = ElementCallScreenContext.preview(state: state)
+        minimized.tapFloatingTile(me.id)
+        #expect(minimized.swappedPeerID == nil)
+        state.isMaximized = true
+        state.connection = .calling(callee: peer.userID, ring: .sending)
+        #expect(state.swappablePeerID == nil)
+        state.connection = .connectingMedia
+        #expect(state.swappablePeerID == nil)
+        state.connection = .connected
+        for tiles in [[me], [peer], [me, peer, Fixtures.carol], [me, Fixtures.share("Bob")], [Fixtures.alice, peer], [me, Fixtures.tile("Me")]] {
+            state.tiles = tiles
+            #expect(state.swappablePeerID == nil)
+        }
     }
     
     /// R18: corners are physical, so the arithmetic has no notion of reading direction to follow.
@@ -418,6 +535,7 @@ struct ElementCallSmallCallLayoutTests {
             #expect(offered.count == 3)
             #expect(!offered.contains(corner))
         }
+        #expect(ElementCallTileView.cornersToMoveTo(from: nil) == ElementCallOwnTileCorner.allCases)
         #expect(ElementCallTileView.moveLabel(to: .bottomLeft) == "Move to bottom left")
     }
     
@@ -429,5 +547,65 @@ struct ElementCallSmallCallLayoutTests {
         #expect(arrange([bob]).readingOrder == [bob.id, me.id])
         let remote = Self.people(["Bob", "Carol"])
         #expect(arrange(remote).readingOrder == [me.id] + remote.map(\.id))
+    }
+}
+
+extension ElementCallSmallCallLayoutTests {
+    @Test
+    func anInterruptedCameraDropsTheSwapWithoutChangingTheControlOrTheBoxPosition() async throws {
+        let scenario = try MatrixRTCScenario.parse("0s B", name: "interrupted")
+        let player = MatrixRTCScenarioPlayer(scenario: scenario)
+        await player.start()
+        _ = await player.step()
+        try await player.call.setCameraEnabled(true)
+        let controller = ElementCallController.fake(connection: .connected, room: ElementCallFakeRoom(isDirect: true), call: player.call)
+        let model = ElementCallScreenViewModel(controller: controller)
+        let context = model.context
+        func waitForVideo(_ visible: Bool) async throws {
+            for _ in 0..<200 where context.viewState.tiles.first?.hasVideo != visible {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            try #require(context.viewState.tiles.first?.hasVideo == visible)
+        }
+        
+        try await waitForVideo(true)
+        let local = try #require(context.viewState.tiles.first?.id)
+        context.floatingPosition = .init(x: 0.35, y: 0.64)
+        context.tapFloatingTile(local)
+        try #require(context.swappedPeerID != nil)
+        await player.call.handleCameraInterruption(true)
+        try await waitForVideo(false)
+        #expect(context.viewState.isCameraEnabled)
+        context.tapFloatingTile(local)
+        #expect(context.swappedPeerID == nil)
+        await player.call.handleCameraInterruption(false)
+        try await waitForVideo(true)
+        #expect(model.context.swappedPeerID == nil)
+        #expect(context.floatingPosition == .init(x: 0.35, y: 0.64))
+        await player.call.disconnect()
+    }
+    
+    @Test
+    func onlyTheInitialOutgoingDirectJoinShowsCallingBeforeRingStatusArrives() {
+        let room = ElementCallFakeRoom(isDirect: true)
+        for connection: ElementCallConnection in [.joining, .connectingMedia] {
+            let controller = ElementCallController.fake(connection: connection, room: room, isAudioCall: true)
+            let state = ElementCallScreenViewModel(controller: controller).context.viewState
+            #expect(state.outgoingRingPhase == .sending)
+            #expect(state.isAudioCall)
+            #expect(!state.isRinging)
+            let answering = ElementCallController.fake(connection: connection, room: room)
+            answering.setPreviewState(callData: .init(isAudioCall: true, isStartingCall: false), room: room, connection: connection)
+            #expect(ElementCallScreenViewModel(controller: answering).context.viewState.outgoingRingPhase == nil)
+            let group = ElementCallController.fake(connection: connection)
+            #expect(ElementCallScreenViewModel(controller: group).context.viewState.outgoingRingPhase == nil)
+        }
+        let reconnecting = ElementCallController.fake(connection: .connectingMedia, room: room, connectedAt: .now)
+        #expect(ElementCallScreenViewModel(controller: reconnecting).context.viewState.outgoingRingPhase == nil)
+        let refused = ElementCallController.fake(connection: .failed(.microphoneRefused), room: room)
+        #expect(ElementCallScreenViewModel(controller: refused).context.viewState.outgoingRingPhase == nil)
+        let ring = MatrixRTCRingPhase.ringing(sentAt: .now, lifetime: .seconds(30))
+        let ringing = ElementCallController.fake(connection: .calling(callee: "@bob:example.org", ring: ring), room: room)
+        #expect(ElementCallScreenViewModel(controller: ringing).context.viewState.outgoingRingPhase == ring)
     }
 }

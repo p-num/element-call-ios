@@ -75,11 +75,14 @@ final nonisolated class CameraCapturer: NSObject, AVCaptureVideoDataOutputSample
     private let onLocalFrame: @Sendable (MatrixRTCVideoFrame) -> Void
     /// The system took the camera away (app in the background, another app using it) or gave it back.
     /// Without the multitasking-camera entitlement this fires on every backgrounding.
-    var onInterruption: (@Sendable (Bool) -> Void)?
+    var onInterruption: (@Sendable () -> Void)?
     private var interruptionObservers: [NSObjectProtocol] = []
     
     private struct State {
         var session: AVCaptureSession?
+        var output: AVCaptureVideoDataOutput?
+        var isSuspended = false
+        var isInterrupted = false
         var track: FfiLocalTrack?
         var isFrontFacing = true
         var rotation: FfiVideoRotation = .deg0
@@ -92,15 +95,16 @@ final nonisolated class CameraCapturer: NSObject, AVCaptureVideoDataOutputSample
         let center = NotificationCenter.default
         interruptionObservers = [
             center.addObserver(forName: AVCaptureSession.wasInterruptedNotification, object: nil, queue: nil) { [weak self] notification in
-                guard let self, notification.object as? AVCaptureSession === state.withLock({ $0.session }) else { return }
+                guard let self, let session = notification.object as? AVCaptureSession else { return }
                 let reason = (notification.userInfo?[AVCaptureSessionInterruptionReasonKey] as? Int).flatMap(AVCaptureSession.InterruptionReason.init)
                 MatrixRTCLog.info("Camera interrupted: \(reason.map { "\($0)" } ?? "unknown reason")")
-                onInterruption?(true)
+                updateInterruption(true, for: session)
             },
             center.addObserver(forName: AVCaptureSession.interruptionEndedNotification, object: nil, queue: nil) { [weak self] notification in
-                guard let self, notification.object as? AVCaptureSession === state.withLock({ $0.session }) else { return }
+                guard let self, let session = notification.object as? AVCaptureSession else { return }
                 MatrixRTCLog.info("Camera interruption ended")
-                onInterruption?(false)
+                updateInterruption(false, for: session)
+                reconcileCapture(for: session)
             },
             // The one fact about heat a bug report can carry: the camera's encode is the call's
             // largest cost, and whether it heats a phone is measured rather than assumed.
@@ -125,6 +129,21 @@ final nonisolated class CameraCapturer: NSObject, AVCaptureVideoDataOutputSample
         state.withLock { $0.isFrontFacing }
     }
     
+    var isInterrupted: Bool {
+        state.withLock { $0.isInterrupted }
+    }
+    
+    func setSuspended(_ suspended: Bool) {
+        let session = state.withLock { state -> AVCaptureSession? in
+            guard state.isSuspended != suspended else { return nil }
+            state.isSuspended = suspended
+            return state.session
+        }
+        if let session {
+            reconcileCapture(for: session)
+        }
+    }
+    
     func start(track: FfiLocalTrack) throws {
         state.withLock { $0.track = track }
         let front = isFrontFacing
@@ -137,6 +156,8 @@ final nonisolated class CameraCapturer: NSObject, AVCaptureVideoDataOutputSample
         let session = state.withLock { state -> AVCaptureSession? in
             defer {
                 state.session = nil
+                state.output = nil
+                state.isInterrupted = false
                 state.track = nil
             }
             return state.session
@@ -174,14 +195,16 @@ final nonisolated class CameraCapturer: NSObject, AVCaptureVideoDataOutputSample
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer),
               let planes = I420Repacker.repack(pixelBuffer) else { return }
-        let (track, rotation) = state.withLock { ($0.track, $0.rotation) }
+        let (track, rotation) = state.withLock { state in
+            (state.output === output && !state.isSuspended && !state.isInterrupted ? state.track : nil, state.rotation)
+        }
+        guard let track else { return }
         let timestamp = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
         let timestampUs = Int64(CMTimeGetSeconds(timestamp) * 1_000_000)
         
         let frame = planes.ffiFrame(rotation: rotation, timestampUs: timestampUs)
         onLocalFrame(MatrixRTCVideoFrame(planes: planes, rotation: .init(rotation), isMirrored: isFrontFacing))
         
-        guard let track else { return }
         do {
             try track.captureVideo(frame: frame)
         } catch {
@@ -190,6 +213,33 @@ final nonisolated class CameraCapturer: NSObject, AVCaptureVideoDataOutputSample
     }
     
     // MARK: - Private
+    
+    private func updateInterruption(_ interrupted: Bool, for session: AVCaptureSession) {
+        let changed = state.withLock { state in
+            guard state.session === session, state.isInterrupted != interrupted else { return false }
+            state.isInterrupted = interrupted
+            return true
+        }
+        if changed {
+            onInterruption?()
+        }
+    }
+    
+    private func reconcileCapture(for session: AVCaptureSession) {
+        queue.async { [weak self] in
+            guard let self else { return }
+            // Re-read after the queue hop. Off, a flip or another hold can retire this start.
+            guard let suspended = state.withLock({ $0.session === session ? $0.isSuspended : nil }) else { return }
+            if suspended {
+                session.stopRunning()
+            } else {
+                if !session.isRunning {
+                    session.startRunning()
+                }
+                updateInterruption(session.isInterrupted || !session.isRunning, for: session)
+            }
+        }
+    }
     
     private func configureSession(front: Bool) throws {
         guard let device = Self.camera(front: front) else {
@@ -244,15 +294,17 @@ final nonisolated class CameraCapturer: NSObject, AVCaptureVideoDataOutputSample
         let previous = state.withLock { state -> AVCaptureSession? in
             defer {
                 state.session = session
+                state.output = output
+                state.isInterrupted = false
                 state.isFrontFacing = device.position == .front
             }
             return state.session
         }
         // startRunning blocks; never on the main thread.
-        queue.async {
-            previous?.stopRunning()
-            session.startRunning()
-            MatrixRTCLog.info("Camera started (\(device.position == .front ? "front" : "back"))")
+        if let previous {
+            queue.async { previous.stopRunning() }
+            onInterruption?()
         }
+        reconcileCapture(for: session)
     }
 }

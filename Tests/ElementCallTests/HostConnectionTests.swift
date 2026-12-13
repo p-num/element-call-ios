@@ -245,6 +245,29 @@ struct HostConnectionTests {
     }
     
     @Test
+    func queuedSystemControlsCannotAffectASameRoomReplacement() async throws {
+        let fixture = Fixture(connection: .connected)
+        let replacement = MatrixRTCMediaSession(localMemberID: "replacement", mediaSession: FakeMediaSession(), capturesCamera: false)
+        try await replacement.setCameraEnabled(true)
+        fixture.system.send(.microphoneMuteChanged(isMuted: true))
+        fixture.system.send(.endCallRequested(roomID: fixture.room.roomID))
+        // Audio activation belongs to the process. This event must still reach the replacement.
+        fixture.system.send(.audioSessionDeactivated)
+        fixture.controller.setPreviewState(callData: .init(isAudioCall: false, isStartingCall: true),
+                                           room: fixture.room, connection: .connected, call: replacement)
+        try await waitUntil { replacement.isCameraInterrupted }
+        #expect(fixture.controller.connection == .connected)
+        #expect(!replacement.isMicrophoneMuted)
+        #expect(!replacement.hasEnded)
+        
+        fixture.system.send(.audioSessionActivated)
+        fixture.system.send(.microphoneMuteChanged(isMuted: true))
+        try await waitUntil { !replacement.isCameraInterrupted && replacement.isMicrophoneMuted }
+        await fixture.media.disconnect()
+        await replacement.disconnect()
+    }
+    
+    @Test
     func anEndRequestForAnOlderRoomCannotEndTheCurrentRoom() async throws {
         let fixture = Fixture(connection: .connected)
         fixture.system.send(.endCallRequested(roomID: "!older:example.org"))

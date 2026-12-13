@@ -189,7 +189,8 @@ struct ElementCallStageLayout: Equatable {
         // none of them.
         /// `ElementCallSmallCallLayout.speaker(...)`'s choice, held through silence.
         var speakerID: MatrixRTCTileID?
-        var ownCorner: ElementCallOwnTileCorner = .bottomRight
+        var floatingPosition = ElementCallFloatingPosition(.bottomRight)
+        var swappedPeerID: MatrixRTCTileID?
         /// Our own picture's upright width over height, once one has been drawn.
         var ownVideoAspect: CGFloat?
         var floatingInsets = ElementCallSmallCallLayout.FloatingInsets.zero

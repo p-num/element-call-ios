@@ -502,6 +502,12 @@ struct ElementCallView: View {
             
             Spacer()
             
+            if context.showsCameraSwitchInHeader {
+                ElementCallCameraSwitchButton(isFrontCamera: context.viewState.isFrontCamera) {
+                    context.send(viewAction: .switchCamera)
+                }
+            }
+            
             // The settings menu: every item opens a sheet of its own (043 R5). Entries the design has
             // to come go above these two, which always end the menu (R3), and Developer options is
             // offered only with the host's developer mode (R4).
@@ -578,15 +584,15 @@ struct ElementCallView: View {
     @ViewBuilder
     private var statusLine: some View {
         switch context.viewState.connection {
-        case .idle, .joining:
-            Text(L10n.joining).font(style.theme.bodySM).foregroundStyle(style.theme.textSecondary)
-        case .connectingMedia:
-            Text(L10n.connecting).font(style.theme.bodySM).foregroundStyle(style.theme.textSecondary)
-        case .calling:
+        case .idle, .joining, .connectingMedia, .calling:
             HStack(spacing: 4) {
-                style.icons.icon(context.viewState.isAudioCall ? .voiceCall : .videoCall, size: .xSmall, relativeTo: .bodySM)
-                    .accessibilityHidden(true)
-                Text(L10n.calling)
+                if let ring = context.viewState.outgoingRingPhase {
+                    style.icons.icon(context.viewState.isAudioCall ? .voiceCall : .videoCall, size: .xSmall, relativeTo: .bodySM)
+                        .accessibilityHidden(true)
+                    Text(ring.progressLabel(isAudioCall: context.viewState.isAudioCall))
+                } else {
+                    Text(context.viewState.connection == .connectingMedia ? L10n.connecting : L10n.joining)
+                }
             }
             .font(style.theme.bodySM)
             .foregroundStyle(style.theme.textSecondary)
@@ -637,7 +643,7 @@ struct ElementCallView: View {
         // Nor does a ringing call wait on screen: the callee's avatar is the stage, with our own
         // tile over it once our media is up (030 R15, R16).
         if let callee = state.callee {
-            ElementCallRingingAvatar(callee: callee, fallbackName: state.roomName)
+            ElementCallRingingAvatar(callee: callee, fallbackName: state.roomName, connection: state.connection)
                 .accessibilityFocused($isRingingAvatarFocused)
                 .onAppear { isRingingAvatarFocused = true }
                 .transition(.opacity)
@@ -656,7 +662,8 @@ struct ElementCallView: View {
                              speakerID: state.smallCallSpeakerID,
                              floatingInsets: floatingInsets(isLandscape: isLandscape),
                              extendsUnderSideSafeAreas: isFullBleed,
-                             ownCorner: context.ownTileCorner,
+                             floatingPosition: context.floatingPosition,
+                             swappedPeerID: context.swappedPeerID,
                              isDirect: state.isDirect,
                              canSwitchCamera: state.canSwitchCamera,
                              isFrontCamera: state.isFrontCamera,
@@ -685,7 +692,11 @@ struct ElementCallView: View {
                              // A way of looking, so it lives on the context beside the fullscreen
                              // tile; the view model resolves it by identity on the next refresh.
                              onShowHero: { context.shownHeroID = $0 },
-                             onMoveOwnTile: { context.ownTileCorner = $0 }) { action in
+                             onMoveFloatingTile: { context.floatingPosition = $0 },
+                             onTapFloatingTile: { tileID in
+                                 isChromeTapPending = false
+                                 context.tapFloatingTile(tileID)
+                             }) { action in
                 context.send(viewAction: action)
             }
             .onAppear { applyStageChrome(.stageAppeared(isLandscape: isLandscape)) }

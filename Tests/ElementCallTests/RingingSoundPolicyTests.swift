@@ -16,11 +16,12 @@ nonisolated struct RingingSoundPolicyTests {
                                                       media: .connecting)
     
     @Test
-    func theRingbackPlaysOnlyOnceTheRingIsOut() {
-        #expect(RingingSoundPolicy.playsRingback(ringing))
-        #expect(!RingingSoundPolicy.playsRingback(.calling(callee: "@bob:example.org", ring: .sending, media: .connecting)))
-        #expect(!RingingSoundPolicy.playsRingback(.connected(since: .now, isDegraded: false)))
-        #expect(!RingingSoundPolicy.playsRingback(.ended(.declined)))
+    func ringbackRequiresThePeerReceiptAndAnOutstandingRing() {
+        #expect(!RingingSoundPolicy.playsRingback(ringing, confirmed: false))
+        #expect(RingingSoundPolicy.playsRingback(ringing, confirmed: true))
+        #expect(!RingingSoundPolicy.playsRingback(.calling(callee: "@bob:example.org", ring: .sending, media: .connecting), confirmed: true))
+        #expect(!RingingSoundPolicy.playsRingback(.connected(since: .now, isDegraded: false), confirmed: true))
+        #expect(!RingingSoundPolicy.playsRingback(.ended(.declined), confirmed: true))
     }
     
     @Test

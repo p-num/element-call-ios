@@ -9,3 +9,10 @@ strings:
       output: Strings.swift
       params:
         enumName: L10n
+  - inputs: Resources/Letro/en.lproj/Letro.strings
+    outputs:
+      templatePath: Templates/Strings.stencil
+      output: LetroStrings.swift
+      params:
+        enumName: LetroL10n
+        lintGenerated: true
