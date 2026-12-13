@@ -351,6 +351,49 @@ struct ElementCallSmallCallLayoutTests {
     }
     
     @Test
+    func theFloatingTileClearsTheSharingBannerEvenWhenTheTopBarHides() {
+        let barHeight: CGFloat = 44
+        let bannerHeight: CGFloat = 36
+        let spacing = ElementCallView.topChromeSpacing
+        for metrics in [Self.iPhone17, Self.landscape] {
+            let contentTop = ElementCallView.topClearance(isLandscape: metrics.isLandscape, isFullscreen: false, topBarHeight: barHeight, bannerHeight: bannerHeight)
+            for visible in [true, false] {
+                let insets = ElementCallView.floatingInsets(isLandscape: metrics.isLandscape,
+                                                            isFullBleed: true,
+                                                            isVisible: visible,
+                                                            topBarHeight: barHeight,
+                                                            bannerHeight: bannerHeight,
+                                                            controlsHeight: ElementCallView.controlsClearance)
+                let frame = Layout.floatingFrame(position: .init(x: 0.5, y: 0), size: Layout.floatingPortraitSize, metrics: metrics, insets: insets)
+                let bannerBottom = (visible ? barHeight + spacing : 0) + bannerHeight
+                #expect(contentTop + frame.minY == bannerBottom + spacing + Layout.floatingMargin)
+            }
+        }
+    }
+    
+    @Test
+    func aBottomCenterDropClearsOnlyAVisibleRaisedHandBanner() {
+        var state = Fixtures.connected(tiles: [me, Fixtures.tile("Bob"), Fixtures.carol])
+        state.isHandRaised = true
+        state.tiles.removeLast()
+        func bottomGap(height: CGFloat, visible: Bool = true) -> CGFloat {
+            let controls = ElementCallFloatingControls.floatingClearance(in: state, raisedHandHeight: height)
+            let insets = ElementCallView.floatingInsets(isLandscape: false, isFullBleed: true, isVisible: visible, topBarHeight: 44, bannerHeight: nil, controlsHeight: controls)
+            let frame = Layout.floatingFrame(position: .init(x: 0.5, y: 1), size: Layout.floatingPortraitSize, metrics: Self.iPhone17, insets: insets)
+            return Self.iPhone17.safeBottom - frame.maxY
+        }
+        let ordinaryGap = ElementCallView.controlsClearance + Layout.floatingMargin
+        #expect(bottomGap(height: 40) == ordinaryGap + 8 + 40)
+        #expect(bottomGap(height: 64) == ordinaryGap + 8 + 64)
+        #expect(bottomGap(height: 64, visible: false) == Layout.floatingMargin)
+        state.presentedSheet = .reactions
+        #expect(bottomGap(height: 64) == ordinaryGap)
+        state.presentedSheet = nil
+        state.isHandRaised = false
+        #expect(bottomGap(height: 64) == ordinaryGap)
+    }
+    
+    @Test
     func collapsedTravelHasAFiniteFallbackAndTheTileFitsATinyStage() {
         let frame = CGRect(x: 16, y: 60, width: 100, height: 150)
         #expect(Layout.releasePosition(frame: frame, velocity: .zero, in: frame).corner == .bottomRight)
@@ -415,6 +458,26 @@ struct ElementCallSmallCallLayoutTests {
         #expect(context.swappedPeerID == nil)
         context.send(viewAction: .toggleCamera)
         #expect(context.swappedPeerID == nil)
+        #expect(context.floatingPosition == .init(x: 0.3, y: 0.4))
+    }
+    
+    @Test
+    func startingALocalShareClearsTheSwapAndBlocksTapsUntilSharingStops() {
+        let peer = Fixtures.tile("Bob")
+        var state = Fixtures.connected(tiles: [me, peer], isScreenSharingEnabled: true)
+        state.isCameraEnabled = true
+        let context = ElementCallScreenContext.harness(state: state)
+        context.floatingPosition = .init(x: 0.3, y: 0.4)
+        context.tapFloatingTile(me.id)
+        #expect(context.swappedPeerID == peer.id)
+        context.send(viewAction: .toggleScreenShare)
+        #expect(context.swappedPeerID == nil)
+        context.tapFloatingTile(me.id)
+        #expect(context.swappedPeerID == nil)
+        context.send(viewAction: .toggleScreenShare)
+        #expect(context.swappedPeerID == nil)
+        context.tapFloatingTile(me.id)
+        #expect(context.swappedPeerID == peer.id)
         #expect(context.floatingPosition == .init(x: 0.3, y: 0.4))
     }
     

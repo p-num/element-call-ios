@@ -26,6 +26,7 @@ struct ElementCallView: View {
     /// started at zero, the banner's row of tiles began underneath it.
     @State private var topBarHeight: CGFloat = 44
     @State private var bannerHeight: CGFloat = 28
+    @State private var raisedHandHeight: CGFloat = 0
     /// Set when a scroll-hide starts counting down to its return; any change cancels the count.
     @State private var scrollIdleToken: Int?
     /// A single tap waiting out ``chromeTapDelay`` before it toggles anything. A second tap within
@@ -113,9 +114,9 @@ struct ElementCallView: View {
                                 .zIndex(2)
                         }
                     } else {
-                        ElementCallFloatingControls(context: context)
+                        ElementCallFloatingControls(context: context) { raisedHandHeight = $0 }
                             .chromeSlide(isVisible: isStageChromeVisible,
-                                         by: Self.controlsClearance + geometry.safeAreaInsets.bottom,
+                                         by: floatingControlsClearance + geometry.safeAreaInsets.bottom,
                                          reduceMotion: reduceMotion)
                             .zIndex(2)
                     }
@@ -292,19 +293,24 @@ struct ElementCallView: View {
         fullscreenTile == nil && ElementCallSmallCallLayout.isFullBleed(context.viewState.tiles)
     }
     
-    /// What our floating tile keeps clear of while the chrome is up (019 R19). Nothing at the top in
-    /// portrait: the content already starts under the top bar, which never leaves there.
-    private func floatingInsets(isLandscape: Bool) -> ElementCallSmallCallLayout.FloatingInsets {
-        let isVisible = isStageChromeVisible
-        let topBarRoom = topBarHeight + Self.topChromeSpacing
-        // Content starts under the portrait top bar, so in a one-to-one call the tile reaches up
-        // into the room it leaves.
+    private var floatingControlsClearance: CGFloat {
+        ElementCallFloatingControls.floatingClearance(in: context.viewState, raisedHandHeight: raisedHandHeight)
+    }
+    
+    /// Portrait content already clears the top bar and sharing banner. Landscape draws behind
+    /// both, and the banner stays visible when the bar slides away.
+    static func floatingInsets(isLandscape: Bool, isFullBleed: Bool, isVisible: Bool, topBarHeight: CGFloat, bannerHeight: CGFloat?, controlsHeight: CGFloat) -> ElementCallSmallCallLayout.FloatingInsets {
+        let topBarRoom = topBarHeight + topChromeSpacing
         let top: CGFloat = if isLandscape {
-            isVisible ? topBarRoom : 0
+            (isVisible ? topBarRoom : 0) + bannerClearance(bannerHeight)
         } else {
             isFullBleed && !isVisible ? -topBarRoom : 0
         }
-        return .init(top: top, bottom: isVisible ? Self.controlsClearance : 0)
+        return .init(top: top, bottom: isVisible ? controlsHeight : 0)
+    }
+    
+    private static func bannerClearance(_ height: CGFloat?) -> CGFloat {
+        height.map { $0 + topChromeSpacing } ?? 0
     }
     
     /// Whether the top bar goes with the control bar: in landscape (017 R1), and in a one-to-one
@@ -399,11 +405,7 @@ struct ElementCallView: View {
     /// stage, as the design draws it, so an outage moves no tile.
     static func topClearance(isLandscape: Bool, isFullscreen: Bool, topBarHeight: CGFloat, bannerHeight: CGFloat?) -> CGFloat {
         guard !isLandscape, !isFullscreen else { return 0 }
-        var clearance = topBarHeight + topChromeSpacing
-        if let bannerHeight {
-            clearance += bannerHeight + topChromeSpacing
-        }
-        return clearance
+        return topBarHeight + topChromeSpacing + bannerClearance(bannerHeight)
     }
     
     /// The top bar and the banner, over the stage. The banner is not chrome and stays (R3).
@@ -660,7 +662,12 @@ struct ElementCallView: View {
                              spotlightID: state.spotlightID,
                              fullscreenID: fullscreenTile?.id,
                              speakerID: state.smallCallSpeakerID,
-                             floatingInsets: floatingInsets(isLandscape: isLandscape),
+                             floatingInsets: Self.floatingInsets(isLandscape: isLandscape,
+                                                                 isFullBleed: isFullBleed,
+                                                                 isVisible: isStageChromeVisible,
+                                                                 topBarHeight: topBarHeight,
+                                                                 bannerHeight: state.isScreenSharing ? bannerHeight : nil,
+                                                                 controlsHeight: floatingControlsClearance),
                              extendsUnderSideSafeAreas: isFullBleed,
                              floatingPosition: context.floatingPosition,
                              swappedPeerID: context.swappedPeerID,

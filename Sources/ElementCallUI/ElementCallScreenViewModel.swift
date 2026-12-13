@@ -213,7 +213,8 @@ public final class ElementCallScreenContext {
 
 extension ElementCallScreenViewState {
     var swappablePeerID: MatrixRTCTileID? {
-        guard connection == .connected, isCameraEnabled, tiles.count == 2,
+        // Our own share has a banner but no tile in the roster.
+        guard connection == .connected, isCameraEnabled, !isScreenSharing, tiles.count == 2,
               let own = tiles.first, own.isLocal, own.hasVideo, !own.isScreenShare,
               let peer = tiles.last, !peer.isLocal, !peer.isScreenShare, peer.userID != own.userID else { return nil }
         return peer.id
