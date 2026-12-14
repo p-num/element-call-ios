@@ -35,6 +35,8 @@ enum ElementCallSmallCallLayout {
     struct FloatingInsets: Equatable {
         var top: CGFloat
         var bottom: CGFloat
+        var left: CGFloat = 0
+        var right: CGFloat = 0
         
         static let zero = FloatingInsets(top: 0, bottom: 0)
     }
@@ -235,7 +237,8 @@ enum ElementCallSmallCallLayout {
     static func floatingBounds(metrics: ElementCallStageLayout.Metrics, insets: FloatingInsets) -> CGRect {
         let top = insets.top + floatingMargin
         let bottom = metrics.safeBottom - insets.bottom - floatingMargin
-        return CGRect(x: metrics.cardsLeading, y: top, width: max(0, metrics.cardsWidth), height: max(0, bottom - top))
+        let width = metrics.cardsWidth - insets.left - insets.right
+        return CGRect(x: metrics.cardsLeading + insets.left, y: top, width: max(0, width), height: max(0, bottom - top))
     }
     
     static func floatingFrame(position: ElementCallFloatingPosition, size: CGSize, metrics: ElementCallStageLayout.Metrics, insets: FloatingInsets) -> CGRect {

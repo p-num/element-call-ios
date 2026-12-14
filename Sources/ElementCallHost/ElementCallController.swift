@@ -419,6 +419,7 @@ public final class ElementCallController {
         runTask?.cancel()
         generationID.withLock { $0 = UUID() }
         hasRemoteRingingReceipt = false
+        preferredBuiltInOutput = nil
         let generation = callGeneration
         isMediaPublicationReady = false
         isSystemInterrupted = false
@@ -780,9 +781,12 @@ public final class ElementCallController {
         pictureInPicture.bind(call: call) { [weak self] in (self?.spotlightTileID, self?.isSpotlightTileExact ?? false) }
     }
     
+    private var preferredBuiltInOutput: CallAudioOutput?
+    
     public func setLoudspeaker(_ enabled: Bool) {
         do {
             try CallAudioSessionConfigurator.setLoudspeaker(enabled)
+            preferredBuiltInOutput = enabled ? .speaker : .receiver
         } catch {
             log(.warning, "could not switch the audio output: \(error)")
         }
@@ -792,6 +796,7 @@ public final class ElementCallController {
     public func selectAudioOutput(_ output: CallAudioOutput) {
         do {
             try CallAudioSessionConfigurator.selectAudioOutput(output)
+            preferredBuiltInOutput = output.isBuiltIn ? output : nil
         } catch {
             log(.warning, "could not switch the audio output to \(output.kind): \(error)")
         }
@@ -885,10 +890,23 @@ public final class ElementCallController {
     private func startAudioIfReady() {
         guard isAudioEnabled, audioSessionState == .active, !isMediaSuspended, !isEnding, !isEndingCall, let rtcCall else { return }
         rtcCall.startAudio()
-        if rtcCall.intent == .video, CallAudioSessionConfigurator.isBuiltInReceiver {
-            setLoudspeaker(true)
-        }
         refreshAudioRoute()
+        if let route = Self.routeToRestore(preference: preferredBuiltInOutput, current: audioOutput, outputs: audioOutputs, video: rtcCall.intent == .video) {
+            do {
+                try CallAudioSessionConfigurator.selectAudioOutput(route)
+            } catch {
+                log(.warning, "could not restore the audio route: \(error)")
+            }
+            refreshAudioRoute()
+        }
+    }
+    
+    /// Keep a headset selected by the system. The video default applies only without a user choice.
+    static func routeToRestore(preference: CallAudioOutput?, current: CallAudioOutput?, outputs: [CallAudioOutput], video: Bool) -> CallAudioOutput? {
+        guard let current, current.isBuiltIn,
+              let target = preference ?? (video ? .speaker : nil), target.isBuiltIn,
+              target != current, outputs.contains(target) else { return nil }
+        return target
     }
     
     // MARK: - Private
@@ -1444,6 +1462,7 @@ public final class ElementCallController {
                          joiningFormat: MatrixRTCMembershipFormat? = nil) {
         generationID.withLock { $0 = UUID() }
         hasRemoteRingingReceipt = false
+        preferredBuiltInOutput = nil
         isEnding = false
         isSystemInterrupted = false
         isEndingCall = false

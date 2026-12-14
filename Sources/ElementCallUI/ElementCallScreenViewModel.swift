@@ -68,10 +68,15 @@ public final class ElementCallScreenContext {
         swappedPeerID != nil && viewState.canSwitchCamera
     }
     
+    /// Touch and VoiceOver must offer the swap on the same live floating tile.
+    var swappableTileID: MatrixRTCTileID? {
+        guard viewState.isMaximized, fullscreenTileID == nil, viewState.swappablePeerID != nil else { return nil }
+        return swappedPeerID ?? viewState.tiles.first?.id
+    }
+    
     func tapFloatingTile(_ tileID: MatrixRTCTileID) {
-        guard viewState.isMaximized, fullscreenTileID == nil, let peerID = viewState.swappablePeerID,
-              tileID == (swappedPeerID ?? viewState.tiles.first?.id) else { return }
-        swappedPeerID = swappedPeerID == nil ? peerID : nil
+        guard tileID == swappableTileID else { return }
+        swappedPeerID = swappedPeerID == nil ? viewState.swappablePeerID : nil
     }
     
     /// Whether the full-screen chrome is up. Down to begin with, so entering full screen is the
@@ -212,6 +217,21 @@ public final class ElementCallScreenContext {
 }
 
 extension ElementCallScreenViewState {
+    mutating func updateCaptureInterruption(microphone: MatrixRTCMediaRecoveryState, camera: MatrixRTCMediaRecoveryState) {
+        guard connection == .connected, !isOwnMediaReconnecting else {
+            captureInterruption = nil
+            return
+        }
+        // A failed source stays visible while the other one retries.
+        captureInterruption = switch (microphone, camera) {
+        case (.unavailable, .unavailable): LetroL10n.captureInterrupted
+        case (.unavailable, _): LetroL10n.microphoneInterrupted
+        case (_, .unavailable): LetroL10n.cameraInterrupted
+        case (.recovering, _), (_, .recovering): LetroL10n.captureResuming
+        case (.ready, .ready): nil
+        }
+    }
+    
     var swappablePeerID: MatrixRTCTileID? {
         // Our own share has a banner but no tile in the roster.
         guard connection == .connected, isCameraEnabled, !isScreenSharing, tiles.count == 2,
@@ -459,6 +479,8 @@ public final class ElementCallScreenViewModel {
         state.isOwnMediaReconnecting = (controller.call?.interruptions.ownMedia ?? .connected) != .connected
         // Above the guard as well: the server entry is the one that exists before media does.
         state.interruptions = controller.interruptions
+        state.updateCaptureInterruption(microphone: controller.call?.microphoneRecovery ?? .ready,
+                                        camera: controller.call?.cameraRecovery ?? .ready)
         
         if let message = controller.errorMessage {
             context.alertInfo = ElementCallAlert(title: L10n.error, message: message)

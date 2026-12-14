@@ -5,6 +5,7 @@
 // Please see LICENSE files in the repository root for full details.
 //
 
+import AudioToolbox
 import AVFoundation
 import Synchronization
 
@@ -51,6 +52,16 @@ final nonisolated class CallAudioEngine: @unchecked Sendable {
     }
     
     private var runState: RunState = .stopped
+    private let recoverySnapshot = Mutex<MatrixRTCMediaRecoveryState>(.ready)
+    private var recoveryChanged: (@Sendable () -> Void)?
+    private var recovery = MediaRestart() {
+        didSet {
+            guard recovery.state != oldValue.state else { return }
+            recoverySnapshot.withLock { $0 = recovery.state }
+            recoveryChanged?()
+        }
+    }
+    
     private var configurationObserver: NSObjectProtocol?
     
     /// Boxed rather than stored bare for the reason given in AGENTS.md: a function value copied in
@@ -93,6 +104,20 @@ final nonisolated class CallAudioEngine: @unchecked Sendable {
         // this stops being true. A running engine that outlives the owner of its render blocks
         // renders from freed memory.
         engine.stop()
+    }
+    
+    /// Re-read the current state after crossing onto the main actor. An earlier
+    /// queued notification can arrive after a stop or a successful restart.
+    var recoveryState: MatrixRTCMediaRecoveryState {
+        recoverySnapshot.withLock { $0 }
+    }
+    
+    func observeRecovery(_ changed: @escaping @Sendable () -> Void) {
+        queue.async { [weak self] in
+            guard let self else { return }
+            recoveryChanged = changed
+            changed()
+        }
     }
     
     /// Installs the microphone sink. `receiver` runs on the real-time thread: copy and return.
@@ -173,6 +198,7 @@ final nonisolated class CallAudioEngine: @unchecked Sendable {
     func releaseMedia() {
         queue.async { [weak self] in
             guard let self else { return }
+            recoveryChanged = nil
             let wasRunning = runState == .running
             stopNow()
             if let sinkNode {
@@ -230,6 +256,7 @@ final nonisolated class CallAudioEngine: @unchecked Sendable {
     
     private func stopNow() {
         dispatchPrecondition(condition: .onQueue(queue))
+        recovery = MediaRestart()
         if runState == .running {
             engine.stop()
         }
@@ -238,7 +265,7 @@ final nonisolated class CallAudioEngine: @unchecked Sendable {
     
     private func startNow() {
         dispatchPrecondition(condition: .onQueue(queue))
-        guard runState != .running else { return }
+        guard runState != .running, recovery.pending == nil else { return }
         // Checked before *any* graph mutation, not just the input connect: the mixer-to-output
         // connect below is the same unprotected Objective-C call and fails the same way. Bailing
         // whole is also the honest answer -- with no session there is nothing to play out of
@@ -246,6 +273,7 @@ final nonisolated class CallAudioEngine: @unchecked Sendable {
         let hardware = hardwareInputFormat
         guard hardware.isUsable else {
             runState = .waitingForInput
+            retryStart()
             MatrixRTCLog.warning("Waiting for a usable audio input format (\(hardware))")
             return
         }
@@ -281,9 +309,15 @@ final nonisolated class CallAudioEngine: @unchecked Sendable {
             try engine.start()
         } catch {
             MatrixRTCLog.error("Failed starting the audio engine: \(error)")
+            if Self.isTemporaryStartFailure(error) {
+                retryStart()
+            } else {
+                recovery.stopRetrying()
+            }
             return
         }
         runState = .running
+        recovery = MediaRestart()
         // The hardware format is only real once the engine is running, and a restart after a route
         // change lands here with a different one.
         let format = engine.inputNode.outputFormat(forBus: 0)
@@ -291,9 +325,30 @@ final nonisolated class CallAudioEngine: @unchecked Sendable {
         MatrixRTCLog.info("Audio engine started, input \(format)")
     }
     
+    static func isTemporaryStartFailure(_ error: Error) -> Bool {
+        let code = (error as NSError).code
+        if code == Int(kAudioUnitErr_CannotDoInCurrentContext) {
+            return true
+        }
+        let temporary: [AVAudioSession.ErrorCode] = [.isBusy, .insufficientPriority, .cannotStartPlaying,
+                                                     .cannotStartRecording, .resourceNotAvailable, .sessionNotActive]
+        return temporary.contains { Int($0.rawValue) == code }
+    }
+    
+    private func retryStart() {
+        guard let ticket = recovery.schedule() else { return }
+        queue.asyncAfter(deadline: .now() + .milliseconds(ticket.delayMilliseconds)) { [weak self] in
+            guard let self, recovery.claim(ticket) else { return }
+            startNow()
+        }
+    }
+    
     private func restart() {
         queue.async { [weak self] in
-            guard let self, runState != .stopped else { return }
+            guard let self, runState != .stopped, recovery.pending == nil else { return }
+            if runState == .waitingForInput, !hardwareInputFormat.isUsable {
+                return
+            }
             stopNow()
             // One hop, so two notifications in quick succession cannot interleave a stop with a
             // start and leave the engine down.

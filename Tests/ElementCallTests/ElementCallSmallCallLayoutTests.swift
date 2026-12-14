@@ -482,6 +482,25 @@ struct ElementCallSmallCallLayoutTests {
     }
     
     @Test
+    func voiceOverSwapFollowsTheFloatingTileAndWithdrawsWhenUnavailable() {
+        let peer = Fixtures.tile("Bob")
+        var state = Fixtures.connected(tiles: [me, peer])
+        state.isCameraEnabled = true
+        let context = ElementCallScreenContext.harness(state: state)
+        #expect(!LetroL10n.a11ySwapTiles.isEmpty)
+        #expect(context.swappableTileID == me.id)
+        context.tapFloatingTile(me.id)
+        #expect(context.swappableTileID == peer.id)
+        context.fullscreenTileID = me.id
+        #expect(context.swappableTileID == nil)
+        context.fullscreenTileID = nil
+        context.send(viewAction: .toggleCamera)
+        #expect(context.swappableTileID == nil)
+        state.connection = .calling(callee: peer.userID, ring: .sending)
+        #expect(ElementCallScreenContext.preview(state: state).swappableTileID == nil)
+    }
+    
+    @Test
     func onlyALivePairWithLocalVideoCanSwap() {
         let peer = Fixtures.tile("Bob")
         var state = Fixtures.connected(tiles: [me, peer])

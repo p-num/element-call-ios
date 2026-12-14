@@ -16,6 +16,35 @@ import Testing
 struct InterruptionEntriesTests {
     private let outage = MatrixRTCSignallingHealth.unreachable(since: Date(timeIntervalSince1970: 100))
     
+    @Test(arguments: [true, false])
+    func localCaptureRecovery(isDirect: Bool) {
+        var state = ElementCallScreenViewState(roomName: "Room", isDirect: isDirect, connection: .connected)
+        state.updateCaptureInterruption(microphone: .recovering, camera: .ready)
+        #expect(state.captureInterruption == LetroL10n.captureResuming)
+        state.updateCaptureInterruption(microphone: .recovering, camera: .unavailable)
+        #expect(state.captureInterruption == LetroL10n.cameraInterrupted)
+        state.updateCaptureInterruption(microphone: .unavailable, camera: .recovering)
+        #expect(state.captureInterruption == LetroL10n.microphoneInterrupted)
+        state.updateCaptureInterruption(microphone: .unavailable, camera: .unavailable)
+        #expect(state.captureInterruption == LetroL10n.captureInterrupted)
+        state.updateCaptureInterruption(microphone: .ready, camera: .ready)
+        #expect(state.captureInterruption == nil)
+    }
+    
+    @Test
+    func captureWarningDefersToReconnectionAndClearsOutsideLiveCalls() {
+        var state = ElementCallScreenViewState(roomName: "Room", connection: .connected)
+        state.isOwnMediaReconnecting = true
+        state.updateCaptureInterruption(microphone: .unavailable, camera: .ready)
+        #expect(state.captureInterruption == nil)
+        state.isOwnMediaReconnecting = false
+        state.updateCaptureInterruption(microphone: .unavailable, camera: .ready)
+        #expect(state.captureInterruption == LetroL10n.microphoneInterrupted)
+        state.connection = .idle
+        state.updateCaptureInterruption(microphone: .unavailable, camera: .ready)
+        #expect(state.captureInterruption == nil)
+    }
+    
     @Test
     func nothingInterruptedIsNoEntry() {
         #expect(ElementCallInterruption.entries(signalling: .reachable, record: .none).isEmpty)

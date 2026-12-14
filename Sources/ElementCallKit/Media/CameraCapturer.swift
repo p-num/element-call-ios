@@ -83,6 +83,7 @@ final nonisolated class CameraCapturer: NSObject, AVCaptureVideoDataOutputSample
         var output: AVCaptureVideoDataOutput?
         var isSuspended = false
         var isInterrupted = false
+        var recovery = MediaRestart()
         var track: FfiLocalTrack?
         var isFrontFacing = true
         var rotation: FfiVideoRotation = .deg0
@@ -103,8 +104,7 @@ final nonisolated class CameraCapturer: NSObject, AVCaptureVideoDataOutputSample
             center.addObserver(forName: AVCaptureSession.interruptionEndedNotification, object: nil, queue: nil) { [weak self] notification in
                 guard let self, let session = notification.object as? AVCaptureSession else { return }
                 MatrixRTCLog.info("Camera interruption ended")
-                updateInterruption(false, for: session)
-                reconcileCapture(for: session)
+                reconcileCapture(for: session, recovering: true)
             },
             // The one fact about heat a bug report can carry: the camera's encode is the call's
             // largest cost, and whether it heats a phone is measured rather than assumed.
@@ -129,6 +129,10 @@ final nonisolated class CameraCapturer: NSObject, AVCaptureVideoDataOutputSample
         state.withLock { $0.isFrontFacing }
     }
     
+    var recoveryState: MatrixRTCMediaRecoveryState {
+        state.withLock { $0.recovery.state }
+    }
+    
     var isInterrupted: Bool {
         state.withLock { $0.isInterrupted }
     }
@@ -137,10 +141,14 @@ final nonisolated class CameraCapturer: NSObject, AVCaptureVideoDataOutputSample
         let session = state.withLock { state -> AVCaptureSession? in
             guard state.isSuspended != suspended else { return nil }
             state.isSuspended = suspended
+            state.recovery = MediaRestart()
+            if suspended, state.session != nil {
+                state.isInterrupted = true
+            }
             return state.session
         }
         if let session {
-            reconcileCapture(for: session)
+            reconcileCapture(for: session, recovering: !suspended)
         }
     }
     
@@ -155,6 +163,7 @@ final nonisolated class CameraCapturer: NSObject, AVCaptureVideoDataOutputSample
     func stop() {
         let session = state.withLock { state -> AVCaptureSession? in
             defer {
+                state.recovery = MediaRestart()
                 state.session = nil
                 state.output = nil
                 state.isInterrupted = false
@@ -216,7 +225,10 @@ final nonisolated class CameraCapturer: NSObject, AVCaptureVideoDataOutputSample
     
     private func updateInterruption(_ interrupted: Bool, for session: AVCaptureSession) {
         let changed = state.withLock { state in
-            guard state.session === session, state.isInterrupted != interrupted else { return false }
+            guard state.session === session, !state.isSuspended else { return false }
+            let hadRecovery = state.recovery.state != .ready
+            state.recovery = MediaRestart()
+            guard state.isInterrupted != interrupted else { return hadRecovery }
             state.isInterrupted = interrupted
             return true
         }
@@ -225,7 +237,7 @@ final nonisolated class CameraCapturer: NSObject, AVCaptureVideoDataOutputSample
         }
     }
     
-    private func reconcileCapture(for session: AVCaptureSession) {
+    private func reconcileCapture(for session: AVCaptureSession, recovering: Bool = false) {
         queue.async { [weak self] in
             guard let self else { return }
             // Re-read after the queue hop. Off, a flip or another hold can retire this start.
@@ -233,11 +245,37 @@ final nonisolated class CameraCapturer: NSObject, AVCaptureVideoDataOutputSample
             if suspended {
                 session.stopRunning()
             } else {
-                if !session.isRunning {
-                    session.startRunning()
-                }
-                updateInterruption(session.isInterrupted || !session.isRunning, for: session)
+                startCapture(session, recovering: recovering)
             }
+        }
+    }
+    
+    private func startCapture(_ session: AVCaptureSession, recovering: Bool) {
+        dispatchPrecondition(condition: .onQueue(queue))
+        guard state.withLock({ $0.session === session && !$0.isSuspended && $0.recovery.pending == nil }) else { return }
+        if !session.isRunning, !session.isInterrupted {
+            session.startRunning()
+        }
+        // While the system still owns the camera, its interruption-ended notification will wake us.
+        // Only a failed reopen after that handoff warrants polling the device.
+        if session.isInterrupted || session.isRunning || !recovering || AVCaptureDevice.authorizationStatus(for: .video) != .authorized {
+            updateInterruption(session.isInterrupted || !session.isRunning, for: session)
+            return
+        }
+        let (ticket, changed) = state.withLock { state -> (MediaRestart.Ticket?, Bool) in
+            guard state.session === session, !state.isSuspended, state.isInterrupted else { return (nil, false) }
+            let previous = state.recovery.state
+            let ticket = state.recovery.schedule()
+            return (ticket, previous != state.recovery.state)
+        }
+        if changed {
+            onInterruption?()
+        }
+        guard let ticket else { return }
+        queue.asyncAfter(deadline: .now() + .milliseconds(ticket.delayMilliseconds)) { [weak self, weak session] in
+            guard let self, let session,
+                  state.withLock({ $0.session === session && !$0.isSuspended && $0.recovery.claim(ticket) }) else { return }
+            startCapture(session, recovering: true)
         }
     }
     
@@ -293,9 +331,11 @@ final nonisolated class CameraCapturer: NSObject, AVCaptureVideoDataOutputSample
         
         let previous = state.withLock { state -> AVCaptureSession? in
             defer {
+                state.recovery = MediaRestart()
                 state.session = session
                 state.output = output
-                state.isInterrupted = false
+                // A configured capture session has yet to open its device.
+                state.isInterrupted = true
                 state.isFrontFacing = device.position == .front
             }
             return state.session

@@ -13,6 +13,46 @@ import Testing
 
 @MainActor
 struct SystemInterruptionTests {
+    @Test
+    func recoveryIsIndependentPerSourceAndSilentAfterUserOffOrEnd() async throws {
+        let fixture = Fixture()
+        try await fixture.start()
+        let call = fixture.call
+        call.updateMicrophoneRecovery(.recovering)
+        call.updateCameraRecovery(.unavailable)
+        #expect(call.microphoneRecovery == .recovering)
+        #expect(call.cameraRecovery == .unavailable)
+        call.updateMicrophoneRecovery(.ready)
+        #expect(call.microphoneRecovery == .ready)
+        #expect(call.cameraRecovery == .unavailable)
+        
+        fixture.controller.setSystemInterrupted(true)
+        call.updateMicrophoneRecovery(.unavailable)
+        call.updateCameraRecovery(.recovering)
+        #expect(call.microphoneRecovery == .ready)
+        #expect(call.cameraRecovery == .ready)
+        fixture.controller.setSystemInterrupted(false)
+        call.updateCameraRecovery(.recovering)
+        call.updateMicrophoneRecovery(.unavailable)
+        #expect(call.cameraRecovery == .recovering)
+        #expect(call.microphoneRecovery == .unavailable)
+        await call.setMicrophoneMuted(true)
+        try await call.setCameraEnabled(false)
+        call.updateMicrophoneRecovery(.unavailable)
+        call.updateCameraRecovery(.unavailable)
+        #expect(call.microphoneRecovery == .ready)
+        #expect(call.cameraRecovery == .ready)
+        #expect(call.isMicrophoneMuted && !call.isCameraEnabled)
+        
+        await call.setMicrophoneMuted(false)
+        try await call.setCameraEnabled(true)
+        await call.disconnect()
+        call.updateMicrophoneRecovery(.recovering)
+        call.updateCameraRecovery(.unavailable)
+        #expect(call.microphoneRecovery == .ready)
+        #expect(call.cameraRecovery == .ready)
+    }
+    
     @Test(arguments: [false, true], [false, true])
     func resumeRestoresOnlyEnabledSources(microphoneMuted: Bool, cameraEnabled: Bool) async throws {
         let fixture = Fixture()

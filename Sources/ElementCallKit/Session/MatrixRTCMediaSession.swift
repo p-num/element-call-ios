@@ -85,6 +85,9 @@ public final class MatrixRTCMediaSession {
     public private(set) var isCameraEnabled = false
     private var isSystemInterrupted = false
     private var isCameraCaptureInterrupted = false
+    public private(set) var microphoneRecovery: MatrixRTCMediaRecoveryState = .ready
+    public private(set) var cameraRecovery: MatrixRTCMediaRecoveryState = .ready
+    
     /// Either the entire call or only its camera can lose access to the device.
     public var isCameraInterrupted: Bool {
         isCameraEnabled && (isSystemInterrupted || isCameraCaptureInterrupted)
@@ -153,6 +156,7 @@ public final class MatrixRTCMediaSession {
         capturer.onInterruption = { [weak self] in
             Task { @MainActor in
                 guard let session = self else { return }
+                session.updateCameraRecovery(session.camera.recoveryState)
                 await session.handleCameraInterruption(session.camera.isInterrupted)
             }
         }
@@ -341,12 +345,32 @@ public final class MatrixRTCMediaSession {
     
     // MARK: - Capture availability
     
+    func updateMicrophoneRecovery(_ state: MatrixRTCMediaRecoveryState) {
+        let visible: MatrixRTCMediaRecoveryState = isMicrophoneSuppressed || microphoneTrack == nil ? .ready : state
+        if microphoneRecovery != visible {
+            microphoneRecovery = visible
+        }
+    }
+    
+    func updateCameraRecovery(_ state: MatrixRTCMediaRecoveryState) {
+        let visible: MatrixRTCMediaRecoveryState = !isCameraEnabled || isSystemInterrupted || hasEnded ? .ready : state
+        if cameraRecovery != visible {
+            cameraRecovery = visible
+        }
+    }
+    
     package func setSystemInterrupted(_ interrupted: Bool) {
         guard !hasEnded, isSystemInterrupted != interrupted else { return }
         isSystemInterrupted = interrupted
+        if interrupted {
+            updateMicrophoneRecovery(.ready)
+            updateCameraRecovery(.ready)
+        }
         microphone.setMuted(isMicrophoneSuppressed)
         if capturesCamera, cameraTrack != nil {
             camera.setSuspended(interrupted)
+            // Keep the publication muted while the camera is reopening.
+            isCameraCaptureInterrupted = camera.isInterrupted
         }
         // A slow transport acknowledgement for one source must not delay the other.
         if microphoneTrack != nil {
@@ -386,7 +410,14 @@ public final class MatrixRTCMediaSession {
         // starting it and reconcile the latest choice, rather than restoring the join-time value.
         microphone.setMuted(isMicrophoneSuppressed)
         if capturesMicrophone {
+            audioEngine.observeRecovery { [weak self] in
+                Task { @MainActor in
+                    guard let session = self else { return }
+                    session.updateMicrophoneRecovery(session.audioEngine.recoveryState)
+                }
+            }
             microphone.start(track: track)
+            updateMicrophoneRecovery(audioEngine.recoveryState)
         }
         await reconcileMicrophoneMute()
         MatrixRTCLog.info("Publishing microphone as \(localMemberID)")
@@ -413,6 +444,7 @@ public final class MatrixRTCMediaSession {
     
     private func applyMicrophoneMute(_ muted: Bool) {
         isMicrophoneMuted = muted
+        updateMicrophoneRecovery(audioEngine.recoveryState)
         microphone.setMuted(isMicrophoneSuppressed)
     }
     
@@ -451,6 +483,7 @@ public final class MatrixRTCMediaSession {
                     camera.stop()
                     throw error
                 }
+                isCameraCaptureInterrupted = camera.isInterrupted
                 isFrontCamera = camera.isFrontFacing
             }
             isCameraEnabled = true
@@ -484,6 +517,7 @@ public final class MatrixRTCMediaSession {
         requestedCameraEnabled = false
         isCameraEnabled = false
         isCameraCaptureInterrupted = false
+        updateCameraRecovery(.ready)
         if capturesCamera {
             camera.stop()
         }
@@ -980,6 +1014,8 @@ public final class MatrixRTCMediaSession {
         tasks.removeAll()
         audioLevelFlush?.cancel()
         audioLevelFlush = nil
+        updateMicrophoneRecovery(.ready)
+        updateCameraRecovery(.ready)
         microphone.stop()
         await screenShare.stop()
         playbackSinks.values.forEach { $0.stop() }

@@ -7,6 +7,16 @@ package nonisolated enum LetroL10n {
   package static func a11yRinging(_ p1: Any) -> String {
     ElementCallLocalization.string("Letro", "element_call_a11y_ringing", String(describing: p1))
   }
+  /// Swap video tiles
+  package static var a11ySwapTiles: String { ElementCallLocalization.string("Letro", "element_call_a11y_swap_tiles") }
+  /// Camera interrupted
+  package static var cameraInterrupted: String { ElementCallLocalization.string("Letro", "element_call_camera_interrupted") }
+  /// Microphone and camera interrupted
+  package static var captureInterrupted: String { ElementCallLocalization.string("Letro", "element_call_capture_interrupted") }
+  /// Resuming call…
+  package static var captureResuming: String { ElementCallLocalization.string("Letro", "element_call_capture_resuming") }
+  /// Microphone interrupted
+  package static var microphoneInterrupted: String { ElementCallLocalization.string("Letro", "element_call_microphone_interrupted") }
   /// Video call · Calling…
   package static var videoCalling: String { ElementCallLocalization.string("Letro", "element_call_video_calling") }
   /// Video call · Ringing…

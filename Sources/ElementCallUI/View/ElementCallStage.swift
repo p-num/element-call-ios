@@ -44,6 +44,8 @@ struct ElementCallStage: View {
     var extendsUnderSideSafeAreas = false
     var floatingPosition = ElementCallFloatingPosition(.bottomRight)
     var swappedPeerID: MatrixRTCTileID?
+    var swappableTileID: MatrixRTCTileID?
+    var isConnected = false
     /// A direct chat: our camera-off floating tile is hidden even when we are alone.
     var isDirect = false
     var canSwitchCamera = true
@@ -166,9 +168,11 @@ struct ElementCallStage: View {
                                                              swappedPeerID: swappedPeerID,
                                                              ownVideoAspect: ownVideoAspect,
                                                              floatingInsets: floatingInsets,
-                                                             isDirect: isDirect))
+                                                             isDirect: isDirect,
+                                                             isConnected: isConnected))
             let floating = stage.placements.first { $0.appearance == .floating }
             let floatingBounds = ElementCallSmallCallLayout.floatingBounds(metrics: metrics, insets: floatingInsets)
+                .offsetBy(dx: 0, dy: fullscreenID == nil ? 0 : stage.viewport.minY)
             ScrollView(.vertical) {
                 ZStack(alignment: .topLeading) {
                     // The gaps between tiles and below the last row (017 R14). Behind the tiles
@@ -546,7 +550,8 @@ struct ElementCallStage: View {
         // where the arrangement puts it — springs like every other tile's. They are two modifiers
         // for that reason: with one `position`, an arrangement change during a scroll carried the
         // sticky part on the spring, and it lagged the finger and sprang back to the top.
-        let pin = placement.isSpotlight || placement.appearance == .fullscreen ? stage.viewport.minY : 0
+        let pinned = placement.isSpotlight || placement.appearance == .fullscreen || (placement.appearance == .floating && fullscreenID != nil)
+        let pin = pinned ? stage.viewport.minY : 0
         // Keep the tap on the picture so the camera button still owns its own taps.
         let isFloating = placement.appearance == .floating
         return ElementCallTileView(tile: placement.tile,
@@ -568,6 +573,7 @@ struct ElementCallStage: View {
                                    isVideoSuspended: false,
                                    contentFit: placement.contentFit,
                                    allowsFullscreen: !isFloating,
+                                   allowsSwap: isFloating && placement.id == swappableTileID,
                                    canSwitchCamera: canSwitchCamera,
                                    isFrontCamera: isFrontCamera,
                                    floatingCorner: isFloating ? floatingPosition.corner : nil,
@@ -579,7 +585,7 @@ struct ElementCallStage: View {
                                        ownVideoAspect = aspect
                                    },
                                    onToggleFullscreen: { onToggleFullscreen(placement.id) },
-                                   onToggleChrome: isFloating ? { onTapFloatingTile(placement.id) } : onToggleChrome,
+                                   onSingleTap: isFloating ? { onTapFloatingTile(placement.id) } : onToggleChrome,
                                    onAction: onAction)
             .equatable()
             .background {

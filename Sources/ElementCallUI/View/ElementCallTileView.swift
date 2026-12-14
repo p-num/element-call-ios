@@ -63,6 +63,7 @@ struct ElementCallTileView: View, Equatable {
     /// Whether a double tap, or VoiceOver's action, may take this tile full screen. Not our own
     /// floating tile (019 R14).
     var allowsFullscreen = true
+    var allowsSwap = false
     /// The device has a camera on each side, so the flip button does something (019 R24).
     var canSwitchCamera = true
     /// Which camera our own tile shows, spoken as the flip button's value.
@@ -78,8 +79,8 @@ struct ElementCallTileView: View, Equatable {
     /// of `onAction` rather than after it because that one is the trailing closure at every call
     /// site: a closure declared after it silently becomes the one a trailing closure binds to.
     var onToggleFullscreen: () -> Void = { }
-    /// Single tap: raises and lowers the chrome, the full-screen one or the stage's.
-    var onToggleChrome: () -> Void = { }
+    /// A floating tile swaps the pictures. Other tiles toggle the chrome.
+    var onSingleTap: () -> Void = { }
     let onAction: (ElementCallScreenViewAction) -> Void
     
     /// Committed by the end of a gesture; the in-flight part is separate so a cancelled pinch
@@ -109,6 +110,7 @@ struct ElementCallTileView: View, Equatable {
             && lhs.isVideoSuspended == rhs.isVideoSuspended
             && lhs.contentFit == rhs.contentFit
             && lhs.allowsFullscreen == rhs.allowsFullscreen
+            && lhs.allowsSwap == rhs.allowsSwap
             && lhs.canSwitchCamera == rhs.canSwitchCamera
             && lhs.isFrontCamera == rhs.isFrontCamera
             && lhs.floatingCorner == rhs.floatingCorner
@@ -186,6 +188,9 @@ struct ElementCallTileView: View, Equatable {
                 Button(L10n.a11yEnterFullscreen) { onToggleFullscreen() }
             }
             if appearance == .floating {
+                if allowsSwap {
+                    Button(LetroL10n.a11ySwapTiles) { onSingleTap() }
+                }
                 ForEach(Self.cornersToMoveTo(from: floatingCorner), id: \.self) { corner in
                     Button(Self.moveLabel(to: corner)) { onMoveToCorner(corner) }
                 }
@@ -291,7 +296,7 @@ struct ElementCallTileView: View, Equatable {
         // Simultaneous rather than exclusive: an exclusive single tap waits out the system's
         // double-tap window, which reads as a tap that did nothing. The screen waits a shorter
         // window of its own instead, and a second tap inside it cancels the toggle (017 R16).
-        .simultaneousGesture(TapGesture(count: 1).onEnded { onToggleChrome() })
+        .simultaneousGesture(TapGesture(count: 1).onEnded { onSingleTap() })
         // Masked off rather than branched away: an `if` around a modifier changes the view's
         // identity, which would tear down and rebuild the video view, i.e. detach and reattach the
         // stream, every time you entered or left full screen.
