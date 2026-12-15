@@ -176,8 +176,10 @@ struct ElementCallTileView: View, Equatable {
                     let atTop = !isLarge || geometry.size.height <= Self.largeAvatarDiameter * 2
                     let besideHand = atTop && tile.handPosition != nil && !isHandInNamePill
                     let atBottom = showsPeerStatusBelowHand
+                    let shortTile = appearance == .floating && geometry.size.height <= 110
                     badge {
                         Text(message)
+                            .font(shortTile ? .caption2.weight(.semibold) : style.theme.bodySMSemibold)
                             .multilineTextAlignment(.center)
                             .lineLimit(2)
                             .minimumScaleFactor(0.7)
@@ -431,7 +433,7 @@ struct ElementCallTileView: View, Equatable {
                 if let position = tile.handPosition, !tile.isScreenShare, !isHandInNamePill {
                     ElementCallRaisedHandBadge(position: position)
                 }
-                Spacer()
+                Spacer(minLength: showsPeerStatusBelowHand ? 0 : nil)
                 if showsPeerStatusBelowHand, isNameHidden, tile.isMediaInterrupted {
                     badge { mediaIndicator }
                 }
@@ -485,7 +487,8 @@ struct ElementCallTileView: View, Equatable {
                 }
             }
         }
-        .padding(8)
+        .padding(.horizontal, showsPeerStatusBelowHand ? 4 : 8)
+        .padding(.vertical, 8)
     }
     
     /// The spotlight carries a raised hand in its name pill, in the microphone's place, rather than
@@ -829,7 +832,7 @@ struct ElementCallTileView_Previews: PreviewProvider, TestablePreview {
         tileView(peer(.interrupted), appearance: .fullBleed, isNameHidden: true, size: CGSize(width: 640, height: 360))
             .previewDisplayName("Held in landscape")
         tileView(peer(.unavailable, handPosition: 12, mediaState: .keyInvalid),
-                 appearance: .floating, isNameHidden: true, size: CGSize(width: 100, height: 142))
+                 appearance: .floating, isNameHidden: true, size: CGSize(width: 100, height: 100))
             .previewDisplayName("Floating hold with hand and key")
     }
 }
