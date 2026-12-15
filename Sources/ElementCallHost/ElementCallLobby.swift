@@ -197,7 +197,11 @@ final class ElementCallLobby {
         let generation = generation
         timeoutTask?.cancel()
         timeoutTask = clock.schedule(after: Self.loadingTimeout) { [weak self] in
-            self?.fail("The call was not read within \(Self.loadingTimeout)", generation: generation)
+            guard let self, isCurrent(generation) else { return }
+            // The controller ignores failures from cancelled tasks. A timer reporting its own
+            // expiry must leave the list of tasks that end() cancels before it reports.
+            timeoutTask = nil
+            fail("The call was not read within \(Self.loadingTimeout)", generation: generation)
         }
         countTask?.cancel()
         countTask = nil
@@ -263,6 +267,8 @@ final class ElementCallLobby {
                 apply(count: count)
             }
             guard let self, isCurrent(generation) else { return }
+            // As with the timer, ending the lobby must not cancel the task reporting the failure.
+            countTask = nil
             if memberCount == nil {
                 fail("The call's members could not be read", generation: generation)
             } else {

@@ -24,6 +24,7 @@ struct ReactionScreenTests {
     func aBubbleIsNamedAsTheSendersTileIs() async throws {
         let screen = try await Screen()
         screen.react(from: "BOB")
+        #expect(try await screen.bubbleNames(count: 1) == ["Bob"])
         screen.react(from: "CAROL")
         let names = try await screen.bubbleNames(count: 2)
         // Bob has a display name; Carol has none, so her Matrix ID, as on her tile.
@@ -36,6 +37,7 @@ struct ReactionScreenTests {
     func oursIsYouAndAnotherDeviceOfOursIsOurName() async throws {
         let screen = try await Screen()
         screen.react(from: Screen.localMemberID)
+        #expect(try await screen.bubbleNames(count: 1) == ["You"])
         screen.react(from: "ME")
         let names = try await screen.bubbleNames(count: 2)
         #expect(names == ["You", "Valère"])
