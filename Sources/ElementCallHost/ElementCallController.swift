@@ -292,6 +292,13 @@ public final class ElementCallController {
         return call?.isMicrophoneMuted ?? pendingMicrophoneMuted
     }
     
+    /// The button follows the outstanding request so the user can turn the camera off before
+    /// publication finishes. Video tiles continue to read isCameraEnabled.
+    package var isCameraRequested: Bool {
+        guard !isMediaHandoverPending else { return pendingCameraEnabled }
+        return call?.requestedCameraEnabled ?? pendingCameraEnabled
+    }
+    
     public var isCameraEnabled: Bool {
         guard !isMediaHandoverPending else { return pendingCameraEnabled }
         return call?.isCameraEnabled ?? pendingCameraEnabled

@@ -168,6 +168,31 @@ struct HostConnectionTests {
     }
     
     @Test
+    func cameraButtonCancelsAPendingEnableAndAllowsAFreshTap() async throws {
+        let fixture = Fixture(connection: .connected, holdingPublish: .camera)
+        let viewModel = ElementCallScreenViewModel(controller: fixture.controller)
+        let generation = fixture.controller.callGeneration
+        let enabling = Task {
+            await fixture.controller.setCameraEnabled(true, generation: generation)
+        }
+        defer { fixture.transport.answerPublish() }
+        try await waitUntil { fixture.transport.hasPendingPublish && viewModel.context.viewState.isCameraEnabled }
+        #expect(!fixture.media.isCameraEnabled)
+        #expect(!fixture.controller.isCameraEnabled)
+        viewModel.context.send(viewAction: .toggleCamera)
+        try await waitUntil { !viewModel.context.viewState.isCameraEnabled }
+        fixture.transport.answerPublish()
+        await enabling.value
+        #expect(!fixture.media.isCameraEnabled)
+        #expect(!fixture.transport.localMutes.contains { $0.kind == .camera && !$0.muted })
+        
+        viewModel.context.send(viewAction: .toggleCamera)
+        try await waitUntil { fixture.media.isCameraEnabled }
+        #expect(fixture.transport.published.filter { $0.kind == .camera }.count == 1)
+        await fixture.media.disconnect()
+    }
+    
+    @Test
     func turningTheCameraOffDuringPublicationWinsBeforeItCanUnmute() async throws {
         let fixture = Fixture(connection: .connected, holdingPublish: .camera)
         let generation = fixture.controller.callGeneration

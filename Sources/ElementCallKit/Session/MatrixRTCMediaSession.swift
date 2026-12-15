@@ -153,7 +153,7 @@ public final class MatrixRTCMediaSession {
     private var cameraTrack: FfiLocalTrack?
     private var cameraPublication: (id: UUID, task: Task<FfiLocalTrack, any Error>)?
     private var cameraRequestID = UUID()
-    private var requestedCameraEnabled = false
+    package private(set) var requestedCameraEnabled = false
     private var playbackSinks = [String: AudioPlaybackSink]()
     private var membersWithoutMicrophone = Set<String>()
     private var videoSources = [MatrixRTCStreamRef: RemoteVideoSource]()
@@ -395,6 +395,7 @@ public final class MatrixRTCMediaSession {
         if enabled {
             defer {
                 if cameraRequestID == requestID, !isCameraEnabled {
+                    requestedCameraEnabled = false
                     camera.stop()
                 }
             }

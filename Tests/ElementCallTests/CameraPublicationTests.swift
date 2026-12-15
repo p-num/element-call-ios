@@ -44,6 +44,7 @@ struct CameraPublicationTests {
         }
         #expect(!camera.isCapturing)
         #expect(!call.isCameraEnabled)
+        #expect(!call.requestedCameraEnabled)
         #expect(transport.published.first?.muted == true)
         #expect(!transport.localMutes.contains { $0.kind == .camera && !$0.muted })
         await call.disconnect()

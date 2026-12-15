@@ -263,7 +263,7 @@ public final class ElementCallScreenViewModel {
         context.viewState.isOpenedOnLobby = controller.isOpenedOnLobby
         context.viewState.lobby = lobbyViewState()
         context.viewState.isMicrophoneMuted = controller.isMicrophoneMuted
-        context.viewState.isCameraEnabled = controller.isCameraEnabled
+        context.viewState.isCameraEnabled = controller.isCameraRequested
         if controller.call == nil {
             context.viewState.tiles = provisionalOwnTile().map { [$0] } ?? []
         }
@@ -300,7 +300,7 @@ public final class ElementCallScreenViewModel {
         case .toggleMicrophone:
             controller.setMicrophoneMuted(!controller.isMicrophoneMuted)
         case .toggleCamera:
-            controller.setCameraEnabled(!controller.isCameraEnabled)
+            controller.setCameraEnabled(!controller.isCameraRequested)
         case .switchCamera:
             controller.switchCamera()
         case .toggleScreenShare:
@@ -442,7 +442,7 @@ public final class ElementCallScreenViewModel {
         // Above the guard below: these two are the only controls that mean anything before there is
         // a call, and without them a mute tapped while joining draws itself back unmuted.
         state.isMicrophoneMuted = controller.isMicrophoneMuted
-        state.isCameraEnabled = controller.isCameraEnabled
+        state.isCameraEnabled = controller.isCameraRequested
         // The membership comes before media, so the hand is offered from the join on.
         state.isHandRaiseAvailable = controller.rtcCall != nil
         state.isHandRaised = controller.isHandRaised
