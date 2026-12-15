@@ -142,6 +142,10 @@ struct ElementCallTileView: View, Equatable {
         isSpotlight || appearance == .fullscreen || appearance == .fullBleed
     }
     
+    private var showsPeerStatusBelowHand: Bool {
+        appearance == .floating && tile.hasHandRaised && tile.peerInterruption != nil
+    }
+    
     private func peerBadgeOffset(height: CGFloat) -> CGFloat {
         guard isLarge, height > Self.largeAvatarDiameter * 2 else { return 0 }
         // Leave the space below the avatar to the decryption indicator when both are visible.
@@ -171,7 +175,7 @@ struct ElementCallTileView: View, Equatable {
                     // space below the initial instead of beside the hand.
                     let atTop = !isLarge || geometry.size.height <= Self.largeAvatarDiameter * 2
                     let besideHand = atTop && tile.handPosition != nil && !isHandInNamePill
-                    let atBottom = besideHand && appearance == .floating && !tile.isMediaInterrupted
+                    let atBottom = showsPeerStatusBelowHand
                     badge {
                         Text(message)
                             .multilineTextAlignment(.center)
@@ -428,10 +432,13 @@ struct ElementCallTileView: View, Equatable {
                     ElementCallRaisedHandBadge(position: position)
                 }
                 Spacer()
+                if showsPeerStatusBelowHand, isNameHidden, tile.isMediaInterrupted {
+                    badge { mediaIndicator }
+                }
             }
             Spacer()
             HStack(alignment: .bottom, spacing: 4) {
-                if isNameHidden, tile.isMediaInterrupted, appearance != .fullBleed {
+                if isNameHidden, tile.isMediaInterrupted, appearance != .fullBleed, !showsPeerStatusBelowHand {
                     // Our floating tile, and every other tile drawn without a name, carry the
                     // indicator on its own where the name tag would be (034 R23).
                     badge { mediaIndicator }
@@ -767,8 +774,10 @@ struct ElementCallTileView_Previews: PreviewProvider, TestablePreview {
             .environment(\.colorScheme, .dark)
     }
     
-    private static func peer(_ interruption: MatrixRTCPeerInterruption, handPosition: Int? = nil) -> ElementCallTile {
-        var tile = handPosition.map { Fixtures.tile("Bob", handPosition: $0) } ?? Fixtures.bob
+    private static func peer(_ interruption: MatrixRTCPeerInterruption, handPosition: Int? = nil, mediaState: ElementCallTileMediaState = .live) -> ElementCallTile {
+        var tile = Fixtures.bob
+        tile.handPosition = handPosition
+        tile.mediaState = mediaState
         tile.peerInterruption = interruption
         return tile
     }
@@ -819,6 +828,9 @@ struct ElementCallTileView_Previews: PreviewProvider, TestablePreview {
             .previewDisplayName("Held with hand raised")
         tileView(peer(.interrupted), appearance: .fullBleed, isNameHidden: true, size: CGSize(width: 640, height: 360))
             .previewDisplayName("Held in landscape")
+        tileView(peer(.unavailable, handPosition: 12, mediaState: .keyInvalid),
+                 appearance: .floating, isNameHidden: true, size: CGSize(width: 100, height: 142))
+            .previewDisplayName("Floating hold with hand and key")
     }
 }
 
