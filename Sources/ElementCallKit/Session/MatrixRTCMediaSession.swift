@@ -312,7 +312,6 @@ public final class MatrixRTCMediaSession {
         apply(mediaSession.roster())
         apply(mediaSession.localState())
         apply(mediaSession.interruptions())
-        reportCaptureStatus()
     }
     
     /// The transport's roster, read once: it is the whole call every time, which is the cost the tile
@@ -383,7 +382,14 @@ public final class MatrixRTCMediaSession {
     }
     
     package func setSystemInterrupted(_ interrupted: Bool) {
-        guard !hasEnded, isSystemInterrupted != interrupted else { return }
+        guard !hasEnded else { return }
+        guard isSystemInterrupted != interrupted else {
+            // Only the controller knows if the system put this call on hold while it was joining.
+            if reportedInterruption == nil {
+                reportCaptureStatus()
+            }
+            return
+        }
         isSystemInterrupted = interrupted
         microphone.setMuted(isMicrophoneSuppressed)
         if capturesCamera, cameraTrack != nil {

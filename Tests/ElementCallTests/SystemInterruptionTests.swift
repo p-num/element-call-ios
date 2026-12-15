@@ -33,9 +33,13 @@ struct SystemInterruptionTests {
     func seedTheCurrentSignalOnceWithoutClearingAnExistingHold() async {
         for held in [false, true] {
             let fixture = Fixture()
-            fixture.controller.setSystemInterrupted(held)
+            let controller = ElementCallController.fake(connection: .connectingMedia)
+            controller.isAudioEnabled = false
+            controller.setSystemInterrupted(held)
             await fixture.call.start()
-            fixture.controller.setSystemInterrupted(held)
+            #expect(fixture.transport.publishedInterruptions.isEmpty)
+            controller.installMediaSession(fixture.call)
+            fixture.call.setSystemInterrupted(held)
             #expect(fixture.transport.publishedInterruptions == [held ? .interrupted : .normal])
             await fixture.call.disconnect()
         }
