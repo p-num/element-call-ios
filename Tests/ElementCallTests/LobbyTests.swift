@@ -520,6 +520,36 @@ struct LobbyTests {
         #expect(camera?.isCapturing == false)
     }
     
+    @Test("Turning video off during Join immediately stops the preview, even before a session arrives")
+    func offWhileTheJoinIsWaitingStopsThePreview() async throws {
+        let fixture = LobbyFixture()
+        let joining = Gate()
+        defer { joining.release() }
+        fixture.scriptJoin()
+        let join = try #require(fixture.controller.scriptedJoin)
+        var waiting = false
+        fixture.controller.scriptedJoin = {
+            waiting = true
+            await joining.wait()
+            return try await join()
+        }
+        fixture.startLobby()
+        try await waitUntil { fixture.controller.localCamera?.isCapturing == true }
+        let camera = try #require(fixture.controller.localCamera)
+        fixture.controller.join()
+        try await waitUntil { waiting }
+        fixture.controller.setCameraEnabled(false)
+        try await waitUntil { !fixture.controller.isCameraEnabled }
+        #expect(fixture.controller.call == nil)
+        #expect(!camera.isCapturing)
+        joining.release()
+        try await waitUntil { fixture.controller.call != nil && !fixture.controller.isMediaHandoverPending }
+        #expect(!camera.isCapturing)
+        #expect(!fixture.controller.isCameraEnabled)
+        #expect(camera.startCount == 1)
+        try await fixture.hangUp()
+    }
+    
     /// C28: from the tap until the call is joined, our video never reads off.
     @Test("Our camera never reads off through the handover (C28)")
     func theCameraNeverReadsOffThroughTheHandover() async throws {

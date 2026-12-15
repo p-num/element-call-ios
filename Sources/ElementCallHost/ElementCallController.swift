@@ -755,9 +755,12 @@ public final class ElementCallController {
         // A permission reply may arrive after a new media session for this same call is installed.
         pendingCameraEnabled = enabled
         isCameraChosenByUser = true
-        updateLobbyCamera()
         if let call {
             await applyCameraEnabled(enabled, on: call)
+        } else if enabled {
+            updateLobbyCamera()
+        } else {
+            localCamera?.stop()
         }
     }
     

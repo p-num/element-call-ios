@@ -393,6 +393,11 @@ public final class MatrixRTCMediaSession {
             return
         }
         if enabled {
+            defer {
+                if cameraRequestID == requestID, !isCameraEnabled {
+                    camera.stop()
+                }
+            }
             guard !hasEnded, !Task.isCancelled else { throw CancellationError() }
             let track = try await publishedCameraTrack()
             guard !hasEnded, !Task.isCancelled else { throw CancellationError() }

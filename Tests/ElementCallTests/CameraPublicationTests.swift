@@ -34,6 +34,22 @@ struct CameraPublicationTests {
     }
     
     @Test
+    func failedPublicationReleasesTheRunningPreview() async throws {
+        let transport = FakeMediaSession(publishError: MatrixRTCError.media("publication failed"))
+        let camera = MatrixRTCLocalCamera(capturesCamera: false)
+        try camera.start()
+        let call = MatrixRTCMediaSession(localMemberID: "me", mediaSession: transport, camera: camera)
+        await #expect(throws: MatrixRTCError.self) {
+            try await call.setCameraEnabled(true)
+        }
+        #expect(!camera.isCapturing)
+        #expect(!call.isCameraEnabled)
+        #expect(transport.published.first?.muted == true)
+        #expect(!transport.localMutes.contains { $0.kind == .camera && !$0.muted })
+        await call.disconnect()
+    }
+    
+    @Test
     func offDuringLobbyHandoverStopsThePreviewUntilAFreshEnable() async throws {
         let transport = FakeMediaSession(holdingPublish: .camera)
         let camera = MatrixRTCLocalCamera(capturesCamera: false)
