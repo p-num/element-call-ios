@@ -123,4 +123,45 @@ struct DetailWindowTests {
         #expect(player.session.lastConstraints(for: stream("B")) == .init(isEnabled: true, isVisible: true, pixelSize: CGSize(width: 640, height: 480)))
         await player.call.disconnect()
     }
+    
+    /// Picture in Picture moving to a speaker who was a scroll away when the stage went off
+    /// screen. The stage's last word on that stream was "paused" and it says nothing more, so a
+    /// window that deferred to it showed black.
+    @Test
+    func aStreamDrawnOutsideTheStageIsNotHeldPausedByIt() async throws {
+        let player = try await player("0s B C")
+        let window = VideoFrameSlot()
+        player.call.setVideoVisibility(paused: [a("C")], released: [])
+        await player.settle()
+        #expect(player.session.lastConstraints(for: stream("C"))?.isVisible == false)
+        
+        player.call.attachVideo(window, memberID: a("C").memberID, isOutsideStage: true)
+        player.call.reportDrawnSize(CGSize(width: 1080, height: 1920), slot: window, memberID: a("C").memberID)
+        await player.settle()
+        #expect(player.session.lastConstraints(for: stream("C")) == .init(isEnabled: true, isVisible: true, pixelSize: CGSize(width: 1088, height: 1920)))
+        
+        // The stage repeating itself, or changing its mind about someone else, leaves it alone.
+        player.call.setVideoVisibility(paused: [a("B"), a("C")], released: [])
+        await player.settle()
+        #expect(player.session.lastConstraints(for: stream("C"))?.isVisible == true)
+        
+        // Once the window lets go, what the stage last said holds again.
+        player.call.detachVideo(window, memberID: a("C").memberID, isOutsideStage: true)
+        await player.settle()
+        #expect(player.session.lastConstraints(for: stream("C"))?.isVisible == false)
+        await player.call.disconnect()
+    }
+    
+    /// The same for a released stream: the window keeps it however long the linger runs.
+    @Test
+    func aStreamDrawnOutsideTheStageIsNotReleasedByIt() async throws {
+        let player = try await player("0s B\n5s tick")
+        let window = VideoFrameSlot()
+        player.call.attachVideo(window, memberID: a("B").memberID, isOutsideStage: true)
+        player.call.setVideoVisibility(paused: [], released: [a("B")])
+        await player.settle()
+        _ = await player.step()
+        #expect(player.session.lastConstraints(for: stream("B")) == .init(isEnabled: true, isVisible: true, pixelSize: nil))
+        await player.call.disconnect()
+    }
 }

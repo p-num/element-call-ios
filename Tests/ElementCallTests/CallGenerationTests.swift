@@ -253,6 +253,20 @@ struct CallGenerationTests {
         #expect(controller.room == nil)
     }
     
+    @Test(.timeLimit(.minutes(1)))
+    func anIdleObserverStopsWithoutWaitingForAnotherMediaEvent() async throws {
+        let controller = makeController(backend: HeldBackend())
+        var updates = 0
+        let task = observeCallChanges {
+            _ = controller.connection
+            updates += 1
+        }
+        try await waitUntil { updates == 1 }
+        task.cancel()
+        await task.value
+        #expect(updates == 1)
+    }
+    
     @Test
     func theHostCanResetSynchronouslyFromTheEndedAction() async throws {
         let controller = makeController(backend: HeldBackend())

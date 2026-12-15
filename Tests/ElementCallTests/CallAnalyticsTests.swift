@@ -21,7 +21,7 @@ import Testing
 struct CallAnalyticsTests {
     private typealias Failure = ElementCallAnalyticsFailure
     
-    private let voiceCall = ElementCallData(isAudioCall: true, isStartingCall: true)
+    private let voiceCall = ElementCallData(intent: .audio, isStartingCall: true, skipsLobby: true)
     private let connected = MatrixRTCCallStatus.connected(since: .now, isDegraded: false)
     private static let callee = "@bob:example.org"
     private static let secret = "secret server text M_SECRET"
@@ -620,16 +620,14 @@ struct CallAnalyticsTests {
             let seen = EndRecorder()
             analytics.onTrack = { [controller, system] event in
                 guard event.name == "CallParticipationEnded" else { return }
-                MainActor.assumeIsolated {
-                    let hasSystemEnd = system.requests.contains {
-                        if case .end = $0 {
-                            true
-                        } else {
-                            false
-                        }
+                let hasSystemEnd = system.requests.contains {
+                    if case .end = $0 {
+                        true
+                    } else {
+                        false
                     }
-                    seen.state = EndState(hasCall: controller.rtcCall != nil, hasSystemEnd: hasSystemEnd)
                 }
+                seen.state = EndState(hasCall: controller.rtcCall != nil, hasSystemEnd: hasSystemEnd)
             }
             return seen
         }

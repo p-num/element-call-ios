@@ -30,49 +30,50 @@ public struct ElementCallScreen: View {
             viewModel.call
         }
         .environment(\.elementCallStyle, viewModel.context.style)
-        .reportInterfaceOrientation { [viewModel] in viewModel.call }
+        .environment(\.elementCallOwnVideo, ElementCallOwnVideo { [viewModel] in viewModel.ownVideo })
+        .reportInterfaceOrientation { [viewModel] in viewModel.updateInterfaceOrientation($0) }
     }
 }
 
 /// Keeps the capturer's idea of which way up the phone is in step with the interface.
 ///
-/// The camera tags what it sends with the interface orientation so the far end can turn it back the
-/// right way, and until now nothing told it when that changed: rotate mid-call and everyone else
-/// watched you sideways for the rest of it, because the orientation was read once when the camera
-/// started and never again.
+/// The camera tags what it sends from its rotation coordinator, which follows gravity; the interface
+/// orientation reported here is only its fallback, for the moment before the coordinator has an
+/// angle.
 ///
-/// It reads the scene's interface orientation rather than the device's, because that is the one the
-/// capturer is compensating for and the two disagree whenever rotation is locked. But it listens for
-/// the *device* notification, because the interface orientation is a property with nothing to
-/// subscribe to, and because a half turn from portrait to upside down changes it while changing no
-/// size a layout could have noticed.
+/// It reads the scene's interface orientation rather than the device's, because that is the
+/// table's input. But it listens for the *device* notification, because the interface orientation
+/// is a property with nothing to subscribe to, and because a half turn from portrait to upside
+/// down changes it while changing no size a layout could have noticed.
 private struct InterfaceOrientationReporter: ViewModifier {
-    let callProvider: () -> MatrixRTCMediaSession?
+    /// To the controller rather than to the call, which does not exist in the lobby: the camera is
+    /// already running there, and its frames have to be the right way up at the hand-over (045 R34).
+    let report: (UIInterfaceOrientation) -> Void
     
     func body(content: Content) -> some View {
         content
             .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in
-                report()
+                reportCurrent()
             }
             .onAppear {
                 // UIKit only posts the notification while someone has asked for it. Paired with the
                 // end below, which is refcounted, so this does not disturb anyone else asking.
                 UIDevice.current.beginGeneratingDeviceOrientationNotifications()
-                report()
+                reportCurrent()
             }
             .onDisappear {
                 UIDevice.current.endGeneratingDeviceOrientationNotifications()
             }
     }
     
-    private func report() {
+    private func reportCurrent() {
         guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else { return }
-        callProvider()?.updateInterfaceOrientation(scene.interfaceOrientation)
+        report(scene.interfaceOrientation)
     }
 }
 
 private extension View {
-    func reportInterfaceOrientation(_ callProvider: @escaping () -> MatrixRTCMediaSession?) -> some View {
-        modifier(InterfaceOrientationReporter(callProvider: callProvider))
+    func reportInterfaceOrientation(_ report: @escaping (UIInterfaceOrientation) -> Void) -> some View {
+        modifier(InterfaceOrientationReporter(report: report))
     }
 }

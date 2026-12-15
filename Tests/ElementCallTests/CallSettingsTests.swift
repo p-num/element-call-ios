@@ -17,10 +17,10 @@ import Testing
 @MainActor
 struct CallSettingsTests {
     private let room = ElementCallFakeRoom(roomID: "!room:example.org")
-    private let videoCall = ElementCallData(isAudioCall: false, isStartingCall: true)
+    private let videoCall = ElementCallData(intent: .video, isStartingCall: true, skipsLobby: true)
     /// Joining, not starting: nothing rings, and nothing reaches the audio engine while the room
     /// never opens (see `HangUpWhileJoiningTests`).
-    private let joiningCall = ElementCallData(isAudioCall: true, isStartingCall: false)
+    private let joiningCall = ElementCallData(intent: .audio, isStartingCall: false, skipsLobby: true)
     
     // MARK: - The store (R13, R13a, R16)
     
@@ -58,6 +58,33 @@ struct CallSettingsTests {
         controller.setVideoCodec(.vp9)
         #expect(store.membershipFormat == .msc)
         #expect(store.videoCodec == .vp9)
+    }
+    
+    // MARK: - LiveKit get_token (spec 049)
+    
+    @Test
+    func liveKitGetTokenIsOffByDefaultAndKept() throws {
+        let defaults = try freshDefaults()
+        #expect(!ElementCallUserDefaultsPreferencesStore(defaults: defaults).allowsLiveKitGetToken)
+        ElementCallUserDefaultsPreferencesStore(defaults: defaults).allowsLiveKitGetToken = true
+        #expect(ElementCallUserDefaultsPreferencesStore(defaults: defaults).allowsLiveKitGetToken)
+    }
+    
+    @Test
+    func theControllerWritesLiveKitGetTokenBack() {
+        let store = ElementCallFakePreferencesStore()
+        let controller = makeController(store)
+        controller.setAllowsLiveKitGetToken(true)
+        #expect(store.allowsLiveKitGetToken)
+        #expect(controller.allowsLiveKitGetToken)
+    }
+    
+    /// A host's own store written before the option existed still compiles, and reads it as off.
+    @Test
+    func aStoreThatDoesNotKeepLiveKitGetTokenReadsItAsOff() {
+        let store: any ElementCallPreferencesStoreProtocol = StoreWithoutLiveKitGetToken()
+        store.allowsLiveKitGetToken = true
+        #expect(!store.allowsLiveKitGetToken)
     }
     
     // MARK: - The codec list (R15)
@@ -280,4 +307,12 @@ private extension ElementCallConnection {
             nil
         }
     }
+}
+
+private final class StoreWithoutLiveKitGetToken: ElementCallPreferencesStoreProtocol {
+    var showsReactions = true
+    var playsReactionSounds = true
+    var soundEffectsVolume: Float = 0.5
+    var membershipFormat = MatrixRTCMembershipFormat.roomState
+    var videoCodec = MatrixRTCVideoCodec.auto
 }

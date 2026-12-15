@@ -12,6 +12,8 @@ package nonisolated enum L10n {
   package static func a11yCalling(_ p1: Any) -> String {
     ElementCallLocalization.string("Localizable", "element_call_a11y_calling", String(describing: p1))
   }
+  /// Camera not allowed
+  package static var a11yCameraNotAllowed: String { ElementCallLocalization.string("Localizable", "element_call_a11y_camera_not_allowed") }
   /// Camera off
   package static var a11yCameraOff: String { ElementCallLocalization.string("Localizable", "element_call_a11y_camera_off") }
   /// Camera on
@@ -38,6 +40,8 @@ package nonisolated enum L10n {
   package static var a11yHandRaisedState: String { ElementCallLocalization.string("Localizable", "element_call_a11y_hand_raised_state") }
   /// Hang up
   package static var a11yHangUp: String { ElementCallLocalization.string("Localizable", "element_call_a11y_hang_up") }
+  /// Your camera
+  package static var a11yLobbyCamera: String { ElementCallLocalization.string("Localizable", "element_call_a11y_lobby_camera") }
   /// Lower hand
   package static var a11yLowerHand: String { ElementCallLocalization.string("Localizable", "element_call_a11y_lower_hand") }
   /// Connecting
@@ -210,6 +214,26 @@ package nonisolated enum L10n {
   package static var interruptionsResolved: String { ElementCallLocalization.string("Localizable", "element_call_interruptions_resolved") }
   /// Joining…
   package static var joining: String { ElementCallLocalization.string("Localizable", "element_call_joining") }
+  /// The call has ended
+  package static var lobbyCallEnded: String { ElementCallLocalization.string("Localizable", "element_call_lobby_call_ended") }
+  /// Group call in progress…
+  package static var lobbyCallInProgress: String { ElementCallLocalization.string("Localizable", "element_call_lobby_call_in_progress") }
+  /// Join call
+  package static var lobbyJoin: String { ElementCallLocalization.string("Localizable", "element_call_lobby_join") }
+  /// Join anyway
+  package static var lobbyJoinAnyway: String { ElementCallLocalization.string("Localizable", "element_call_lobby_join_anyway") }
+  /// Loading call
+  package static var lobbyLoading: String { ElementCallLocalization.string("Localizable", "element_call_lobby_loading") }
+  /// Plural format key: "%#@COUNT@"
+  package static func lobbyMemberCount(_ p1: Int) -> String {
+    ElementCallLocalization.string("Localizable", "element_call_lobby_member_count", p1)
+  }
+  /// Allow
+  package static var lobbyMicrophoneAllow: String { ElementCallLocalization.string("Localizable", "element_call_lobby_microphone_allow") }
+  /// Allow access to the microphone to join.
+  package static var lobbyMicrophoneDescription: String { ElementCallLocalization.string("Localizable", "element_call_lobby_microphone_description") }
+  /// Start group call
+  package static var lobbyStart: String { ElementCallLocalization.string("Localizable", "element_call_lobby_start") }
   /// Lower hand
   package static var lowerHand: String { ElementCallLocalization.string("Localizable", "element_call_lower_hand") }
   /// More options

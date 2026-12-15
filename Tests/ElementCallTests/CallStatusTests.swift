@@ -19,23 +19,35 @@ import Testing
 @Suite("Call status")
 @MainActor
 struct CallStatusTests {
-    private let starting = ElementCallData(isAudioCall: false, isStartingCall: true)
+    private let starting = ElementCallData(intent: .video, isStartingCall: true, skipsLobby: true)
     
     @Test
     func onlyStartingADirectCallRings() {
-        let startingAudio = ElementCallData(isAudioCall: true, isStartingCall: true)
-        let joining = ElementCallData(isAudioCall: false, isStartingCall: false)
-        
-        #expect(ElementCallController.kind(for: starting, isDirect: true) == .direct(ring: .video))
-        #expect(ElementCallController.kind(for: startingAudio, isDirect: true) == .direct(ring: .audio))
-        #expect(ElementCallController.kind(for: joining, isDirect: true) == .direct(ring: nil))
-        #expect(ElementCallController.kind(for: starting, isDirect: false) == .group(notify: .video))
-        #expect(ElementCallController.kind(for: joining, isDirect: false) == .group(notify: nil))
+        func kind(starting: Bool, _ intent: MatrixRTCCallIntent, direct: Bool) -> MatrixRTCCallKind {
+            ElementCallController.kind(isStartingCall: starting, lobbyLabel: nil, intent: intent, isDirect: direct)
+        }
+        #expect(kind(starting: true, .video, direct: true) == .direct(ring: .video))
+        #expect(kind(starting: true, .audio, direct: true) == .direct(ring: .audio))
+        #expect(kind(starting: false, .video, direct: true) == .direct(ring: nil))
+        #expect(kind(starting: true, .video, direct: false) == .group(notify: .video))
+        #expect(kind(starting: false, .video, direct: false) == .group(notify: nil))
+    }
+    
+    /// From a lobby, the label the user tapped decides, never the host's `isStartingCall`, which was
+    /// fixed before the lobby showed who is in the call (045 R21, R57, C9).
+    @Test
+    func aLobbyNotifiesFromTheLabelTapped() {
+        func kind(starting: Bool, _ label: ElementCallLobbyJoinLabel) -> MatrixRTCCallKind {
+            ElementCallController.kind(isStartingCall: starting, lobbyLabel: label, intent: .audio, isDirect: false)
+        }
+        #expect(kind(starting: false, .start) == .group(notify: .audio))
+        #expect(kind(starting: true, .join) == .group(notify: nil))
+        #expect(kind(starting: true, .joinAnyway) == .group(notify: nil))
     }
     
     @Test
     func theCoresStatusIsMappedToDatesAndDurations() {
-        let ringing = MatrixRTCCallStatus(.calling(callee: callee, ring: .ringing(sentAtMs: 1500, lifetimeMs: 90000), media: .connected(degraded: true)))
+        let ringing = MatrixRTCCallStatus(.calling(callee: callee, ring: .ringing(eventId: "$direct", sentAtMs: 1500, lifetimeMs: 90000), media: .connected(degraded: true)))
         #expect(ringing == .calling(callee: callee,
                                     ring: .ringing(sentAt: Date(timeIntervalSince1970: 1.5), lifetime: .seconds(90)),
                                     media: .connected(isDegraded: true)))
@@ -55,14 +67,16 @@ struct CallStatusTests {
         let fixture = start(status: .calling(callee: callee, ring: .sending, media: .connecting))
         #expect(fixture.controller.connection == .calling(callee: callee, ring: .sending))
         
-        fixture.rtcCall.statusSubscription.push(.calling(callee: callee, ring: .ringing(sentAtMs: 10000, lifetimeMs: 90000), media: .connected(degraded: false)))
+        fixture.rtcCall.statusSubscription.push(.calling(callee: callee, ring: .ringing(eventId: "$direct", sentAtMs: 10000, lifetimeMs: 90000), media: .connected(degraded: false)))
         try await waitUntil { fixture.controller.connection == .calling(callee: callee, ring: .ringing(sentAt: Date(timeIntervalSince1970: 10), lifetime: .seconds(90))) }
+        #expect(fixture.call.ringEventID == "$direct")
         #expect(fixture.controller.connectedAt == nil)
         #expect(!fixture.system.requests.contains(.connected(roomID: roomID)))
         
         fixture.rtcCall.statusSubscription.push(.connected(sinceMs: 20000, degraded: false))
         try await waitUntil { fixture.controller.connection == .connected }
         #expect(fixture.controller.connectedAt == Date(timeIntervalSince1970: 20))
+        #expect(fixture.call.ringEventID == nil)
         
         // A reconnect keeps the call's duration and does not connect the system call twice.
         fixture.rtcCall.statusSubscription.push(.connected(sinceMs: 20000, degraded: true))

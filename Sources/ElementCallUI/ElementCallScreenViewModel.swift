@@ -158,10 +158,13 @@ public final class ElementCallScreenContext {
                 context.viewState.membershipFormat = format
             case let .setVideoCodec(codec):
                 context.viewState.videoCodec = codec
+            case let .setAllowsLiveKitGetToken(allows):
+                context.viewState.allowsLiveKitGetToken = allows
             case let .setSoundEffectsVolume(volume):
                 context.viewState.soundEffectsVolume = volume
-            case .playSoundEffectsVolumeSample, .openSettings:
-                // A fixture screen has no permissions of its own.
+            case .playSoundEffectsVolumeSample, .openSettings, .join:
+                // A fixture screen has no permissions of its own, and no lobby to join from: the
+                // lobby's fixtures run the real controller.
                 break
             case .minimize, .hangUp, .dismiss:
                 context.viewState.presentedSheet = nil
@@ -210,6 +213,17 @@ public final class ElementCallScreenViewModel {
     }
     
     /// Placed behind the spotlight tile so the system can start Picture in Picture from it.
+    /// Our camera's frames, in the lobby before there is a session and in the call after: one camera
+    /// for the attempt, so the same frames (045 R49).
+    public var ownVideo: LocalVideoFanOut? {
+        controller.localCamera?.video
+    }
+    
+    /// The screen's orientation, for the frames the camera tags, in the lobby as in the call.
+    public func updateInterfaceOrientation(_ orientation: UIInterfaceOrientation) {
+        controller.updateInterfaceOrientation(orientation)
+    }
+    
     public var pictureInPictureSourceView: UIView {
         controller.pictureInPictureSourceView
     }
@@ -243,6 +257,16 @@ public final class ElementCallScreenViewModel {
         context.viewState.canSwitchCamera = MatrixRTCMediaSession.canSwitchCamera
         // The device's encoders, which do not change under a running app (043 R15).
         context.viewState.videoCodecs = MatrixRTCClient.supportedVideoCodecs()
+        // What the first frame is, for the same reason: a screen presented on a lobby drew the call's
+        // joining state and its hang-up for the frames before refresh() ran (045 R59).
+        context.viewState.connection = controller.connection
+        context.viewState.isOpenedOnLobby = controller.isOpenedOnLobby
+        context.viewState.lobby = lobbyViewState()
+        context.viewState.isMicrophoneMuted = controller.isMicrophoneMuted
+        context.viewState.isCameraEnabled = controller.isCameraEnabled
+        if controller.call == nil {
+            context.viewState.tiles = provisionalOwnTile().map { [$0] } ?? []
+        }
         
         if let room {
             room.displayNamePublisher
@@ -271,6 +295,8 @@ public final class ElementCallScreenViewModel {
         switch viewAction {
         // Through the controller rather than the call, which does not exist yet while we are joining
         // -- and the controls are already on screen and tappable by then.
+        case .join:
+            controller.join()
         case .toggleMicrophone:
             controller.setMicrophoneMuted(!controller.isMicrophoneMuted)
         case .toggleCamera:
@@ -310,6 +336,8 @@ public final class ElementCallScreenViewModel {
             controller.setMembershipFormat(format)
         case let .setVideoCodec(codec):
             controller.setVideoCodec(codec)
+        case let .setAllowsLiveKitGetToken(allows):
+            controller.setAllowsLiveKitGetToken(allows)
         case let .setSoundEffectsVolume(volume):
             controller.setSoundEffectsVolume(volume)
         case .playSoundEffectsVolumeSample:
@@ -376,9 +404,14 @@ public final class ElementCallScreenViewModel {
     }
     
     private func refresh() {
+        // A closed lobby stays as it was while the host takes the screen down: redrawn as an ended
+        // call, it flashed "Call ended" and a spinner over a call that never existed (045 R20).
+        if case .ended = controller.connection, context.viewState.lobby != nil {
+            return
+        }
         var state = context.viewState
         state.connection = controller.connection
-        state.isAudioCall = controller.callData?.isAudioCall ?? false
+        state.isAudioCall = (controller.settledIntent ?? controller.callData?.intent) == .audio
         state.callee = if case .calling(let callee, _) = controller.connection {
             profiles[callee] ?? ElementCallMemberProfile(userID: callee, displayName: nil, avatarURL: nil)
         } else {
@@ -393,6 +426,7 @@ public final class ElementCallScreenViewModel {
         state.playsReactionSounds = controller.playsReactionSounds
         state.membershipFormat = controller.membershipFormat
         state.videoCodec = controller.videoCodec
+        state.allowsLiveKitGetToken = controller.allowsLiveKitGetToken
         state.soundEffectsVolume = controller.soundEffectsVolume
         // Nowhere to draw it once the call is out of the way, and nothing to come back to after the
         // call (037 R12a).
@@ -416,20 +450,16 @@ public final class ElementCallScreenViewModel {
         state.isOwnMediaReconnecting = (controller.call?.interruptions.ownMedia ?? .connected) != .connected
         // Above the guard as well: the server entry is the one that exists before media does.
         state.interruptions = controller.interruptions
+        state.isOpenedOnLobby = controller.isOpenedOnLobby
+        state.lobby = lobbyViewState()
         
-        if let message = controller.errorMessage {
-            context.alertInfo = ElementCallAlert(title: L10n.error, message: message)
-            controller.errorMessage = nil
-        }
-        if controller.isCameraRefusalNoticePending {
-            context.alertInfo = ElementCallAlert(title: L10n.permissionCameraTitle,
-                                                 message: L10n.permissionCameraDescription,
-                                                 action: .openSettings)
-            controller.isCameraRefusalNoticePending = false
-        }
+        presentPendingNotices()
         
         guard let call = controller.call else {
-            state.tiles = []
+            // From the lobby on there is always our own tile, so the joining spinner is never drawn
+            // and the preview is the tile it becomes (045 C5, R49). A call opened without a lobby
+            // keeps its spinner until media is up, as before.
+            state.tiles = provisionalOwnTile().map { [$0] } ?? []
             state.reactions = []
             state.spotlightID = nil
             // So the next call on a reused view model starts its speaker afresh.
@@ -456,18 +486,25 @@ public final class ElementCallScreenViewModel {
         state.isFrontCamera = call.isFrontCamera
         state.isScreenSharing = call.isScreenSharing
         
+        // Our mute and camera through the controller, which reads the user's choice while the
+        // session is still being told it: the session reads the camera off until then, and our tile
+        // would drop its picture for that moment (045 C28).
         state.tiles = Self.tiles(roster: call.tiles,
                                  own: call.ownTile,
                                  profiles: profiles,
                                  youLabel: L10n.you,
-                                 isLocalMicrophoneMuted: call.isMicrophoneMuted,
-                                 localHasVideo: call.isCameraEnabled,
+                                 isLocalMicrophoneMuted: controller.isMicrophoneMuted,
+                                 localHasVideo: controller.isCameraEnabled,
                                  missingKeys: call.membersMissingKeys,
                                  // The flag is read before any stats, so that with the overlay down
                                  // none of them enters this method's observation access list.
                                  // `receiveStats` is rewritten every second whether anyone is looking
                                  // or not, so tracking it cost a full screen rebuild per second.
                                  stats: controller.isTileStatsVisible ? { Self.stats(for: $0, in: call) } : { _ in nil })
+        // Until the core reports our tile, a call opened on the lobby keeps the one it had there.
+        if call.ownTile == nil, let provisional = provisionalOwnTile() {
+            state.tiles.insert(provisional, at: 0)
+        }
         // Here rather than in the tile, which cannot tell a one-to-one call's floating tile from a
         // small call's, and which would miss the full-screen badge drawn by the screen (009 R33).
         state.tiles = ElementCallScreenViewState.showingHands(state.tiles)
@@ -496,6 +533,70 @@ public final class ElementCallScreenViewModel {
         controller.setSpotlightTile(pictureInPicture.id, isExact: pictureInPicture.isExact)
         
         publish(state)
+    }
+    
+    /// What the controller has asked the screen to say once: an error, or why the microphone or the
+    /// camera is refused (042 R11, 045 R27).
+    private func presentPendingNotices() {
+        if let message = controller.errorMessage {
+            context.alertInfo = ElementCallAlert(title: L10n.error, message: message)
+            controller.errorMessage = nil
+        }
+        // The lobby's microphone or Join, tapped with the microphone refused: the lobby's own
+        // description under 042's title, and the app's settings, since iOS never asks again (045 R27).
+        if controller.isMicrophoneRefusalNoticePending {
+            context.alertInfo = ElementCallAlert(title: L10n.permissionMicrophoneTitle,
+                                                 message: L10n.lobbyMicrophoneDescription,
+                                                 action: .openSettings)
+            controller.isMicrophoneRefusalNoticePending = false
+        }
+        if controller.isCameraRefusalNoticePending {
+            context.alertInfo = ElementCallAlert(title: L10n.permissionCameraTitle,
+                                                 message: L10n.permissionCameraDescription,
+                                                 action: .openSettings)
+            controller.isCameraRefusalNoticePending = false
+        }
+    }
+    
+    private func lobbyViewState() -> ElementCallLobbyViewState? {
+        guard controller.connection == .lobby, let phase = controller.lobbyPhase else { return nil }
+        return ElementCallLobbyViewState(phase: phase,
+                                         memberCount: controller.lobbyMemberCount,
+                                         joinLabel: controller.lobbyJoinLabel,
+                                         isCallEndedNoticeShown: controller.isCallEndedNoticeShown,
+                                         isMicrophoneRefused: controller.isMicrophonePermissionRefused,
+                                         isCameraRefused: controller.isCameraPermissionRefused)
+    }
+    
+    /// Our own tile before the core has reported it, for a call opened on the lobby only: built from
+    /// our profile and the lobby's choices (045 C5). Its video is the camera's, whose frames the tile
+    /// draws in every phase; in the lobby only while the camera is running, so a preview stopped in
+    /// the background or by another call shows our avatar rather than its last frame.
+    private func provisionalOwnTile() -> ElementCallTile? {
+        guard controller.isOpenedOnLobby else { return nil }
+        switch controller.connection {
+        case .lobby, .joining, .connectingMedia, .calling, .connected:
+            break
+        case .idle, .ended, .failed:
+            return nil
+        }
+        let userID = controller.ownUserID
+        let profile = profiles[userID]
+        let isCapturing = controller.localCamera?.isCapturing ?? false
+        let hasVideo = controller.isCameraEnabled && (controller.connection != .lobby || isCapturing)
+        return ElementCallTile(id: .ownCamera,
+                               userID: userID,
+                               displayName: L10n.you,
+                               avatarURL: profile?.avatarURL,
+                               isLocal: true,
+                               // A refused microphone cannot be heard either (045 R27).
+                               isMicrophoneMuted: controller.isMicrophoneMuted || controller.isMicrophonePermissionRefused,
+                               hasVideo: hasVideo,
+                               isSpeaking: false,
+                               handPosition: nil,
+                               isHero: false,
+                               stats: nil,
+                               avatarName: profile?.displayName ?? userID)
     }
     
     /// What a tile's media is doing, by its two causes. A lost connection wins: it is why nothing
@@ -588,7 +689,9 @@ public final class ElementCallScreenViewModel {
                                    stats: stats(tile),
                                    mediaState: mediaState(connection: tile.connection,
                                                           unableToDecrypt: tile.unableToDecrypt,
-                                                          isMissingKeys: missingKeys.contains(tile.memberID)))
+                                                          isMissingKeys: missingKeys.contains(tile.memberID)),
+                                   // Named "You", drawn with our own initial.
+                                   avatarName: tile.isLocal ? (profile?.displayName ?? tile.userID) : nil)
                 // Our own mute and camera come from the call, not the tile: see `withLocalMedia`.
                 .withLocalMedia(isMicrophoneMuted: isLocalMicrophoneMuted, hasVideo: localHasVideo)
         }
@@ -613,7 +716,8 @@ public final class ElementCallScreenViewModel {
                                  requested: MatrixRTCVideoConstraints?) -> String {
         var lines = [String]()
         if let video {
-            lines.append("\(video.width)x\(video.height) @ \(video.framesPerSecond) fps")
+            lines.append(["\(video.width)x\(video.height) @ \(video.framesPerSecond) fps", codecName(stats?.codec)]
+                .compactMap(\.self).joined(separator: " "))
         } else {
             lines.append("no video")
         }
@@ -635,12 +739,18 @@ public final class ElementCallScreenViewModel {
         // The member's microphone, on their camera tile only: "concealed" is the one number that tells
         // audio that is silent from audio that is fabricated.
         if let audio {
-            var line = "mic pkts \(audio.packetsReceived) lost \(audio.packetsLost)"
+            var line = ["mic", codecName(audio.codec)].compactMap(\.self).joined(separator: " ")
+            line += " pkts \(audio.packetsReceived) lost \(audio.packetsLost)"
             if let concealed = audio.concealedFraction {
                 line += String(format: " concealed %.0f%%", concealed * 100)
             }
             lines.append(line)
         }
         return lines.joined(separator: "\n")
+    }
+    
+    /// `video/VP9` → `VP9`: the overlay's lines are short, and the stream's kind is already on the tile.
+    private static func codecName(_ mimeType: String?) -> String? {
+        mimeType.map { $0.split(separator: "/").last.map(String.init) ?? $0 }
     }
 }

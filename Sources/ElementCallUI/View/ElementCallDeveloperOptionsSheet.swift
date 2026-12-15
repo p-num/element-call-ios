@@ -10,7 +10,8 @@ import ElementCallKit
 import SwiftUI
 
 /// What only a developer needs: tile stats, the membership format and the video codec (043 R10,
-/// R11, R15). Reached from the settings menu, and only with the host's developer mode (R4).
+/// R11, R15), then LiveKit `get_token` (spec 049). Reached from the settings menu, and only with
+/// the host's developer mode (R4).
 ///
 /// The format and the codec are read when a call joins, so each says it takes effect on the next
 /// join rather than pretending to change the call in progress (R14, R16a). The codec also warns that
@@ -54,6 +55,16 @@ struct ElementCallDeveloperOptionsSheet: View {
                     context.send(viewAction: .setVideoCodec($0))
                 }
             }
+            // Literals, as on Android: the core marks the option temporary, so its text stays out
+            // of Localazy and goes with it rather than leaving keys behind to be translated.
+            ElementCallSettingsSection {
+                ElementCallSettingsToggle(title: "Use CS-API get_token auth",
+                                          description: "Take the LiveKit token from your homeserver’s get_token when your transport offers it, and /sfu/get otherwise. Takes effect the next time you join a call.",
+                                          isOn: context.viewState.allowsLiveKitGetToken,
+                                          identifier: ElementCallAccessibilityIdentifiers.developerOptionsLiveKitGetToken) {
+                    context.send(viewAction: .setAllowsLiveKitGetToken($0))
+                }
+            }
         }
     }
     
@@ -86,12 +97,13 @@ struct ElementCallDeveloperOptionsSheet: View {
 // MARK: - Previews
 
 struct ElementCallDeveloperOptionsSheet_Previews: PreviewProvider, TestablePreview {
-    static func sheet(format: MatrixRTCMembershipFormat, codec: MatrixRTCVideoCodec, isTileStatsVisible: Bool) -> some View {
+    static func sheet(format: MatrixRTCMembershipFormat, codec: MatrixRTCVideoCodec, isTileStatsVisible: Bool, allowsLiveKitGetToken: Bool) -> some View {
         var state = ElementCallPreviewFixtures.connected(tiles: ElementCallPreviewFixtures.group)
         state.isDeveloperModeEnabled = true
         state.isTileStatsVisible = isTileStatsVisible
         state.membershipFormat = format
         state.videoCodec = codec
+        state.allowsLiveKitGetToken = allowsLiveKitGetToken
         // Pinned: the device's own list would make the image depend on the simulator.
         state.videoCodecs = [.auto, .vp8, .h264, .vp9]
         return ElementCallDeveloperOptionsSheet(context: .preview(state: state))
@@ -101,9 +113,9 @@ struct ElementCallDeveloperOptionsSheet_Previews: PreviewProvider, TestablePrevi
     }
     
     static var previews: some View {
-        sheet(format: .roomState, codec: .auto, isTileStatsVisible: false)
+        sheet(format: .roomState, codec: .auto, isTileStatsVisible: false, allowsLiveKitGetToken: false)
             .previewDisplayName("Defaults")
-        sheet(format: .msc, codec: .h264, isTileStatsVisible: true)
+        sheet(format: .msc, codec: .h264, isTileStatsVisible: true, allowsLiveKitGetToken: true)
             .previewDisplayName("Changed")
     }
 }

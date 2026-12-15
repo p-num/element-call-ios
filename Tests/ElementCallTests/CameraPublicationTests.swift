@@ -34,6 +34,31 @@ struct CameraPublicationTests {
     }
     
     @Test
+    func offDuringLobbyHandoverStopsThePreviewUntilAFreshEnable() async throws {
+        let transport = FakeMediaSession(holdingPublish: .camera)
+        let camera = MatrixRTCLocalCamera(capturesCamera: false)
+        try camera.start()
+        let call = MatrixRTCMediaSession(localMemberID: "me", mediaSession: transport, camera: camera)
+        let handover = Task { try await call.setCameraEnabled(true) }
+        defer { transport.answerPublish() }
+        try await waitUntil { transport.hasPendingPublish }
+        #expect(transport.published.first?.muted == true)
+        try await call.setCameraEnabled(false)
+        #expect(!camera.isCapturing)
+        transport.answerPublish()
+        try await handover.value
+        #expect(!camera.isCapturing)
+        #expect(camera.startCount == 1)
+        #expect(!transport.localMutes.contains { $0.kind == .camera && !$0.muted })
+        try await call.setCameraEnabled(true)
+        #expect(camera.isCapturing)
+        #expect(camera.startCount == 2)
+        #expect(transport.published.count == 1)
+        #expect(transport.localMutes.last?.muted == false)
+        await call.disconnect()
+    }
+    
+    @Test
     func cameraPublicationCompletingAfterDisconnectNeverStartsOrUnmutes() async throws {
         let transport = FakeMediaSession(holdingPublish: .camera)
         let call = MatrixRTCMediaSession(localMemberID: "me", mediaSession: transport, capturesCamera: false)

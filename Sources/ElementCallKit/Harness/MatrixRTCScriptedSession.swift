@@ -51,6 +51,7 @@ public final nonisolated class MatrixRTCScriptedSession: MediaSessionProtocol, S
         var detailOnly: Set<MatrixRTCTileID>?
         var detailWindows: [DetailWindowRecord] = []
         var constraints: [ConstraintsRecord] = []
+        var receivesVideo = true
         /// What the last `me` frame said, kept to renumber our hand as remote hands come and go.
         var me = (hasVideo: false, isMicrophoneMuted: false, hasHandRaised: false)
         var remoteHands = 0
@@ -297,6 +298,14 @@ public final nonisolated class MatrixRTCScriptedSession: MediaSessionProtocol, S
     
     /// A scenario states the order itself, so there is nothing to rank.
     public func setRankingThreshold(tiles: UInt32) { }
+    
+    public func setReceiveVideo(receive: Bool) {
+        state.withLock { $0.receivesVideo = receive }
+    }
+    
+    public func receivesVideo() -> Bool {
+        state.withLock { $0.receivesVideo }
+    }
     
     public func setDetailWindow(offset: UInt32, len: UInt32, also: [FfiTileId]) {
         let record = DetailWindowRecord(time: clock.elapsed, offset: Int(offset), length: Int(len), also: also.map(MatrixRTCTileID.init))
