@@ -130,7 +130,11 @@ final nonisolated class CameraCapturer: NSObject, AVCaptureVideoDataOutputSample
     }
     
     var recoveryState: MatrixRTCMediaRecoveryState {
-        state.withLock { $0.recovery.state }
+        state.withLock { $0.recovery.reportedState }
+    }
+    
+    func expireRecovery() {
+        state.withLock { $0.recovery.expire() }
     }
     
     var isInterrupted: Bool {
@@ -152,10 +156,9 @@ final nonisolated class CameraCapturer: NSObject, AVCaptureVideoDataOutputSample
         }
     }
     
-    func start(track: FfiLocalTrack) throws {
+    func start(track: FfiLocalTrack, continuing publication: MatrixRTCMediaRecoveryState) throws {
         state.withLock { $0.track = track }
-        let front = isFrontFacing
-        try configureSession(front: front)
+        try configureSession(front: isFrontFacing, continuing: publication)
     }
     
     /// Stops on the capture queue (never blocking the caller); the session is kept alive by the
@@ -292,7 +295,7 @@ final nonisolated class CameraCapturer: NSObject, AVCaptureVideoDataOutputSample
         }
     }
     
-    private func configureSession(front: Bool) throws {
+    private func configureSession(front: Bool, continuing publication: MatrixRTCMediaRecoveryState = .ready) throws {
         guard let device = Self.camera(front: front) else {
             throw MatrixRTCError.media("No camera available")
         }
@@ -345,7 +348,8 @@ final nonisolated class CameraCapturer: NSObject, AVCaptureVideoDataOutputSample
         let previous = state.withLock { state -> AVCaptureSession? in
             defer {
                 // A flip during recovery starts a new attempt. Only its own frames can confirm it.
-                state.recovery = MediaRestart(state: state.recovery.state == .ready ? .ready : .recovering)
+                state.recovery = state.session == nil ? MediaRestart(continuing: publication)
+                    : MediaRestart(state: state.recovery.state == .ready ? .ready : .recovering)
                 state.session = session
                 state.output = output
                 // A configured capture session has yet to open its device.

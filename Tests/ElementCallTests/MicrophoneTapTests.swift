@@ -152,6 +152,31 @@ nonisolated struct MicrophoneTapTests {
     }
     
     @Test
+    func inputRestartRevokesBufferedFramesWithoutChangingMute() {
+        let (tap, ring) = makeTap()
+        let frames = MicrophoneFrames()
+        render(tap, value: 1, count: 960)
+        #expect(frames.read(from: ring, tap: tap, resample: identity))
+        #expect(frames.nextFrame(tap: tap) != nil)
+        // One frame is in flight, another is already drained, and one is still in the ring.
+        render(tap, value: 0.5, count: 480)
+        tap.invalidateInput()
+        #expect(!frames.isCurrent(tap: tap))
+        #expect(frames.nextFrame(tap: tap) == nil)
+        #expect(!frames.read(from: ring, tap: tap, resample: identity))
+        render(tap, value: 0.25, count: 480)
+        #expect(frames.read(from: ring, tap: tap, resample: identity))
+        #expect(frames.nextFrame(tap: tap) == [Int16](repeating: 8191, count: 480))
+        #expect(frames.nextFrame(tap: tap) == nil)
+        
+        tap.setMuted(true)
+        tap.invalidateInput()
+        render(tap, value: 1, count: 480)
+        #expect(tap.activeGeneration == nil)
+        #expect(ring.availableToRead == 0)
+    }
+    
+    @Test
     func writesNothingAfterStopAndResumes() {
         let (tap, ring) = makeTap()
         tap.stop()

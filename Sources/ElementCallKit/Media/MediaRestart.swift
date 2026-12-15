@@ -20,12 +20,30 @@ nonisolated struct MediaRestart: Sendable {
     
     private static let delays = [300, 900, 1800]
     private var attempt = UUID()
+    private var timedOut = false
     private var attempts = 0
     private(set) var pending: Ticket?
     private(set) var state: MatrixRTCMediaRecoveryState
     
     init(state: MatrixRTCMediaRecoveryState = .ready) {
         self.state = state
+    }
+    
+    /// An initial publication can finish after its recovery deadline. Keep waiting for its
+    /// first frame without announcing another restart or granting another ten seconds.
+    init(continuing publication: MatrixRTCMediaRecoveryState) {
+        state = publication == .ready ? .ready : .recovering
+        timedOut = publication == .unavailable
+    }
+    
+    var reportedState: MatrixRTCMediaRecoveryState {
+        timedOut ? .unavailable : state
+    }
+    
+    mutating func expire() {
+        if state == .recovering {
+            timedOut = true
+        }
     }
     
     // Starting an engine or opening a camera is not evidence that it can deliver a frame.

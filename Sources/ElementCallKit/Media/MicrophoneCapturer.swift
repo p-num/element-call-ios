@@ -44,7 +44,7 @@ final nonisolated class MicrophoneCapturer: @unchecked Sendable {
         // Converts to Int16 mono at the hardware rate on the render thread, then the drainer
         // resamples to 48 kHz. The conversion lives in MicrophoneTap so that the block provably
         // cannot reach the engine.
-        engine.installInputSink(tap.receiverBlock)
+        engine.installInputSink(tap)
         
         let drainer = Task.detached(priority: .userInitiated) { [weak self] in
             guard let self else { return }
@@ -96,8 +96,8 @@ final nonisolated class MicrophoneCapturer: @unchecked Sendable {
                     bytes.copyBytes(from: samples.withUnsafeBufferPointer { UnsafeRawBufferPointer($0) })
                 }
                 // The meter, copy or a previous FFI send could have spanned a complete mute cycle.
-                guard let track = state.withLock({ $0.track }), !Task.isCancelled, frames.isCurrent(tap: tap) else { break }
                 let attempt = engine.recoverySnapshot.frameAttempt
+                guard let track = state.withLock({ $0.track }), !Task.isCancelled, frames.isCurrent(tap: tap) else { break }
                 do {
                     try await track.captureAudio(frame: FfiAudioFrame(data: frame,
                                                                       sampleRate: UInt32(AudioFormat.sampleRate),

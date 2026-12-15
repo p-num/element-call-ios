@@ -27,8 +27,8 @@ final nonisolated class MicrophoneTap: @unchecked Sendable {
     private let format: InputFormatSnapshot
     private let scratch: UnsafeMutableBufferPointer<Int16>
     private let isStopped = Atomic<Bool>(false)
-    // One main-actor writer. Odd generations are muted. A mute followed by unmute between
-    // drainer iterations must still invalidate both the old backlog and any partial frame.
+    // The main actor owns the mute bit. The engine queue can retire a batch without changing
+    // that bit, even if a mute or unmute races the restart.
     private let generation = Atomic<UInt64>(0)
     private let renderedGeneration = Atomic<UInt64>(0)
     private let startPosition = Atomic<Int>(0)
@@ -52,6 +52,10 @@ final nonisolated class MicrophoneTap: @unchecked Sendable {
     /// nothing, so audio captured after a hang-up never reaches the ring.
     func stop() {
         isStopped.store(true, ordering: .releasing)
+        invalidateInput()
+    }
+    
+    func invalidateInput() {
         generation.wrappingAdd(2, ordering: .releasing)
     }
     

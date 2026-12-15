@@ -343,6 +343,75 @@ struct SystemInterruptionTests {
     }
     
     @Test
+    func lateInitialPublicationHasADeadlineAndCanStillSucceed() async throws {
+        for kind in [FfiStreamKind.microphone, .camera] {
+            let clock = MatrixRTCManualClock()
+            let fixture = Fixture(holdingPublish: kind, clock: clock)
+            let publication = fixture.publish(kind)
+            defer { fixture.transport.answerPublish() }
+            try await waitForMediaState { fixture.transport.hasPendingPublish }
+            fixture.controller.setSystemInterrupted(true)
+            fixture.controller.setSystemInterrupted(false)
+            #expect(fixture.transport.publishedInterruptions == [.interrupted, .resuming])
+            try await waitForMediaState { clock.sleeperDeadlines == [.seconds(10)] }
+            clock.advance(by: .seconds(10))
+            try await waitForMediaState { fixture.transport.publishedInterruptions.last == .unavailable }
+            #expect((fixture.call.microphoneRecovery == .unavailable) == (kind == .microphone))
+            #expect((fixture.call.cameraRecovery == .unavailable) == (kind == .camera))
+            // This scripted session has no hardware. A real device still needs its first frame.
+            fixture.transport.answerPublish()
+            try await publication.value
+            #expect(fixture.transport.publishedInterruptions == [.interrupted, .resuming, .unavailable, .normal])
+            await fixture.call.disconnect()
+        }
+    }
+    
+    @Test
+    func cancellingAnInitialPublicationRetiresItsDeadline() async throws {
+        for kind in [FfiStreamKind.microphone, .camera] {
+            let clock = MatrixRTCManualClock()
+            let fixture = Fixture(holdingPublish: kind, clock: clock)
+            let publication = fixture.publish(kind)
+            defer { fixture.transport.answerPublish() }
+            try await waitForMediaState { fixture.transport.hasPendingPublish }
+            fixture.controller.setSystemInterrupted(true)
+            fixture.controller.setSystemInterrupted(false)
+            try await waitForMediaState { clock.sleeperDeadlines.contains(.seconds(10)) }
+            publication.cancel()
+            fixture.transport.answerPublish()
+            await #expect(throws: CancellationError.self) { try await publication.value }
+            try await waitForMediaState { clock.sleeperDeadlines.isEmpty }
+            fixture.controller.setSystemInterrupted(true)
+            fixture.controller.setSystemInterrupted(false)
+            #expect(fixture.transport.publishedInterruptions == [.interrupted, .resuming, .normal, .interrupted, .normal])
+            await fixture.call.disconnect()
+        }
+    }
+    
+    @Test
+    func turningOffAPendingSourceWinsOverLatePublication() async throws {
+        for kind in [FfiStreamKind.microphone, .camera] {
+            let fixture = Fixture(holdingPublish: kind)
+            let publication = fixture.publish(kind)
+            defer { fixture.transport.answerPublish() }
+            try await waitForMediaState { fixture.transport.hasPendingPublish }
+            fixture.controller.setSystemInterrupted(true)
+            fixture.controller.setSystemInterrupted(false)
+            if kind == .microphone {
+                fixture.controller.applySystemMute(true)
+            } else {
+                fixture.controller.setCameraEnabled(false)
+            }
+            #expect(fixture.transport.publishedInterruptions == [.interrupted, .resuming, .normal])
+            fixture.transport.answerPublish()
+            try await publication.value
+            #expect(fixture.transport.publishedInterruptions == [.interrupted, .resuming, .normal])
+            #expect(kind == .microphone ? fixture.call.isMicrophoneMuted : !fixture.call.isCameraEnabled)
+            await fixture.call.disconnect()
+        }
+    }
+    
+    @Test
     func aHoldWhilePublishingCannotOverwriteANewerMute() async throws {
         let fixture = Fixture(holdingPublish: .microphone)
         let publishing = Task { try await fixture.call.publishMicrophone() }
@@ -467,6 +536,16 @@ struct SystemInterruptionTests {
             call = MatrixRTCMediaSession(localMemberID: "me", mediaSession: transport, clock: clock, capturesCamera: false, capturesMicrophone: false)
             controller = ElementCallController.fake(connection: .connected, call: call)
             controller.isAudioEnabled = false
+        }
+        
+        func publish(_ kind: FfiStreamKind) -> Task<Void, any Error> {
+            Task {
+                if kind == .microphone {
+                    try await call.publishMicrophone()
+                } else {
+                    try await call.setCameraEnabled(true)
+                }
+            }
         }
         
         func start() async throws {

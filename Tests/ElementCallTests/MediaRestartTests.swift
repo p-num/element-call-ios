@@ -24,6 +24,31 @@ struct MediaRestartTests {
     }
     
     @Test
+    func aLateDeviceStartCannotRenewAnExpiredDeadline() throws {
+        var device = MediaRestart(state: .recovering)
+        let frame = try #require(device.frameAttempt)
+        device.expire()
+        #expect(device.reportedState == .unavailable)
+        // startRunning returns while this attempt still owes the first frame.
+        device.beginRetry()
+        #expect(device.reportedState == .unavailable)
+        #expect(device.frameAttempt == frame)
+        device.confirmFrame(frame)
+        #expect(device.reportedState == .ready)
+    }
+    
+    @Test
+    func aLatePublicationStillRequiresItsOwnFirstFrame() throws {
+        for status in [MatrixRTCMediaRecoveryState.recovering, .unavailable] {
+            var late = MediaRestart(continuing: status)
+            let frame = try #require(late.frameAttempt)
+            #expect(late.reportedState == status)
+            late.confirmFrame(frame)
+            #expect(late.reportedState == .ready)
+        }
+    }
+    
+    @Test
     func retryNeedsItsOwnFrameAndCanFailAgain() throws {
         var recovery = MediaRestart(state: .unavailable)
         #expect(recovery.frameAttempt == nil)
