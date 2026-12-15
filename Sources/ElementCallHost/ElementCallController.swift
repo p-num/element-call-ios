@@ -392,6 +392,13 @@ public final class ElementCallController {
                 case .audioSessionActivated:
                     audioSessionDidActivate()
                 case .audioSessionDeactivated:
+                    // CallKit released the process's session, but only the call that lost it is on hold.
+                    guard generation == callGeneration else {
+                        if audioSessionState == .active {
+                            audioSessionState = .waiting
+                        }
+                        return
+                    }
                     audioSessionDidDeactivate()
                 case .microphoneMuteChanged(let isMuted):
                     guard generation == callGeneration else { return }
@@ -422,7 +429,7 @@ public final class ElementCallController {
         preferredBuiltInOutput = nil
         let generation = callGeneration
         isMediaPublicationReady = false
-        isSystemInterrupted = false
+        resetInterruptionForNewCall()
         cameraPermissionRequestID = UUID()
         isAwaitingMicrophone = false
         isCameraRefusalNoticePending = false
@@ -852,6 +859,14 @@ public final class ElementCallController {
     private var isSystemInterrupted = false
     private var isMediaSuspended: Bool {
         isSystemInterrupted || audioSessionState == .deactivated
+    }
+    
+    private func resetInterruptionForNewCall() {
+        isSystemInterrupted = false
+        // Activation can span calls. A deactivation from the previous call cannot put this one on hold.
+        if audioSessionState == .deactivated {
+            audioSessionState = .waiting
+        }
     }
     
     /// Suspends capture and playback while another call or system audio owns the device.
@@ -1464,7 +1479,7 @@ public final class ElementCallController {
         hasRemoteRingingReceipt = false
         preferredBuiltInOutput = nil
         isEnding = false
-        isSystemInterrupted = false
+        resetInterruptionForNewCall()
         isEndingCall = false
         isTeardownPending = false
         self.callData = callData

@@ -97,11 +97,15 @@ final nonisolated class MicrophoneCapturer: @unchecked Sendable {
                 }
                 // The meter, copy or a previous FFI send could have spanned a complete mute cycle.
                 guard let track = state.withLock({ $0.track }), !Task.isCancelled, frames.isCurrent(tap: tap) else { break }
+                let attempt = engine.recoverySnapshot.frameAttempt
                 do {
                     try await track.captureAudio(frame: FfiAudioFrame(data: frame,
                                                                       sampleRate: UInt32(AudioFormat.sampleRate),
                                                                       numChannels: UInt32(AudioFormat.channelCount),
                                                                       samplesPerChannel: UInt32(AudioFormat.samplesPerFrame)))
+                    if let attempt, frames.isCurrent(tap: tap) {
+                        engine.confirmMicrophoneFrame(attempt)
+                    }
                 } catch {
                     MatrixRTCLog.warning("captureAudio failed: \(error)")
                 }

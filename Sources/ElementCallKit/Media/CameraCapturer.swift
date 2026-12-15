@@ -204,8 +204,8 @@ final nonisolated class CameraCapturer: NSObject, AVCaptureVideoDataOutputSample
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer),
               let planes = I420Repacker.repack(pixelBuffer) else { return }
-        let (track, rotation) = state.withLock { state in
-            (state.output === output && !state.isSuspended && !state.isInterrupted ? state.track : nil, state.rotation)
+        let (track, rotation, attempt) = state.withLock { state in
+            (state.output === output && !state.isSuspended && !state.isInterrupted ? state.track : nil, state.rotation, state.recovery.frameAttempt)
         }
         guard let track else { return }
         let timestamp = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
@@ -216,6 +216,9 @@ final nonisolated class CameraCapturer: NSObject, AVCaptureVideoDataOutputSample
         
         do {
             try track.captureVideo(frame: frame)
+            if let attempt, state.withLock({ $0.recovery.confirmFrame(attempt) }) {
+                onInterruption?()
+            }
         } catch {
             MatrixRTCLog.warning("captureVideo failed: \(error)")
         }
@@ -226,12 +229,12 @@ final nonisolated class CameraCapturer: NSObject, AVCaptureVideoDataOutputSample
     private func updateInterruption(_ interrupted: Bool, for session: AVCaptureSession) {
         let changed = state.withLock { state in
             guard state.session === session, !state.isSuspended else { return false }
-            let hadRecovery = state.recovery.state != .ready
-            // A failed reopen after hold stays unavailable until we actually regain capture.
-            state.recovery = MediaRestart(state: interrupted && hadRecovery ? .unavailable : .ready)
-            guard state.isInterrupted != interrupted else { return hadRecovery }
-            state.isInterrupted = interrupted
-            return true
+            let previous = state.recovery.state
+            if interrupted, previous != .ready {
+                state.recovery = MediaRestart(state: .unavailable)
+            }
+            defer { state.isInterrupted = interrupted }
+            return state.isInterrupted != interrupted || previous != state.recovery.state
         }
         if changed {
             onInterruption?()
@@ -253,7 +256,16 @@ final nonisolated class CameraCapturer: NSObject, AVCaptureVideoDataOutputSample
     
     private func startCapture(_ session: AVCaptureSession, recovering: Bool) {
         dispatchPrecondition(condition: .onQueue(queue))
-        guard state.withLock({ $0.session === session && !$0.isSuspended && $0.recovery.pending == nil }) else { return }
+        let retry = state.withLock { state -> Bool? in
+            guard state.session === session, !state.isSuspended, state.recovery.pending == nil else { return nil }
+            let previous = state.recovery.state
+            state.recovery.beginRetry()
+            return state.recovery.state != previous
+        }
+        guard let retry else { return }
+        if retry {
+            onInterruption?()
+        }
         if !session.isRunning, !session.isInterrupted {
             session.startRunning()
         }
@@ -332,7 +344,8 @@ final nonisolated class CameraCapturer: NSObject, AVCaptureVideoDataOutputSample
         
         let previous = state.withLock { state -> AVCaptureSession? in
             defer {
-                state.recovery = MediaRestart()
+                // A flip during recovery starts a new attempt. Only its own frames can confirm it.
+                state.recovery = MediaRestart(state: state.recovery.state == .ready ? .ready : .recovering)
                 state.session = session
                 state.output = output
                 // A configured capture session has yet to open its device.

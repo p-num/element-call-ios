@@ -24,6 +24,40 @@ struct MediaRestartTests {
     }
     
     @Test
+    func retryNeedsItsOwnFrameAndCanFailAgain() throws {
+        var recovery = MediaRestart(state: .unavailable)
+        #expect(recovery.frameAttempt == nil)
+        recovery.beginRetry()
+        let first = try #require(recovery.frameAttempt)
+        #expect(recovery.state == .recovering)
+        recovery.stopRetrying()
+        #expect(recovery.state == .unavailable)
+        recovery.beginRetry()
+        let next = try #require(recovery.frameAttempt)
+        recovery.confirmFrame(first)
+        #expect(recovery.state == .recovering)
+        recovery.confirmFrame(next)
+        #expect(recovery.state == .ready)
+        #expect(recovery.frameAttempt == nil)
+    }
+    
+    @Test
+    func aDelayedFrameCannotConfirmAScheduledRetry() throws {
+        var recovery = MediaRestart(state: .recovering)
+        let first = try #require(recovery.frameAttempt)
+        let scheduled = recovery.schedule()
+        let ticket = try #require(scheduled)
+        #expect(recovery.frameAttempt == nil)
+        let accepted = recovery.claim(ticket)
+        #expect(accepted)
+        recovery.confirmFrame(first)
+        #expect(recovery.state == .recovering)
+        let current = try #require(recovery.frameAttempt)
+        recovery.confirmFrame(current)
+        #expect(recovery.state == .ready)
+    }
+    
+    @Test
     func onlyOneRetryCanRunAndTheBudgetIsBounded() throws {
         var recovery = MediaRestart()
         #expect(recovery.state == .ready)

@@ -85,6 +85,7 @@ public final class MatrixRTCMediaSession {
     public private(set) var isCameraEnabled = false
     private var isSystemInterrupted = false
     @ObservationIgnored private var reportedInterruption: FfiCallInterruption?
+    @ObservationIgnored private var captureDeadlines: [MediaRestart.Source: Task<Void, Never>] = [:]
     private var isCameraCaptureInterrupted = false
     public private(set) var microphoneRecovery: MatrixRTCMediaRecoveryState = .ready
     public private(set) var cameraRecovery: MatrixRTCMediaRecoveryState = .ready
@@ -353,7 +354,27 @@ public final class MatrixRTCMediaSession {
         mediaSession.setInterruption(kind: kind)
     }
     
+    /// Match the WebView's ten seconds per requested source, including an engine that starts
+    /// but never hands a local frame to the track. A blocked device queue cannot stall this timer.
+    private func trackRecovery(_ state: MatrixRTCMediaRecoveryState, for source: MediaRestart.Source) {
+        guard state == .recovering, !hasEnded else {
+            captureDeadlines.removeValue(forKey: source)?.cancel()
+            return
+        }
+        guard captureDeadlines[source] == nil else { return }
+        captureDeadlines[source] = Task { [weak self, clock] in
+            try? await clock.sleep(for: .seconds(10))
+            guard let self, !Task.isCancelled else { return }
+            switch source {
+            case .camera: updateCameraRecovery(.unavailable)
+            case .microphone: updateMicrophoneRecovery(.unavailable)
+            }
+        }
+    }
+    
     private func reportCaptureStatus() {
+        trackRecovery(microphoneRecovery, for: .microphone)
+        trackRecovery(cameraRecovery, for: .camera)
         if isSystemInterrupted {
             reportInterruption(.interrupted)
         } else if microphoneRecovery == .unavailable || cameraRecovery == .unavailable {
@@ -446,11 +467,11 @@ public final class MatrixRTCMediaSession {
             audioEngine.observeRecovery(whileSuspended: isSystemInterrupted) { [weak self] in
                 Task { @MainActor in
                     guard let session = self else { return }
-                    session.updateMicrophoneRecovery(session.audioEngine.recoveryState)
+                    session.updateMicrophoneRecovery(session.audioEngine.recoverySnapshot.state)
                 }
             }
             microphone.start(track: track)
-            updateMicrophoneRecovery(audioEngine.recoveryState)
+            updateMicrophoneRecovery(audioEngine.recoverySnapshot.state)
         }
         await reconcileMicrophoneMute()
         MatrixRTCLog.info("Publishing microphone as \(localMemberID)")
@@ -477,7 +498,7 @@ public final class MatrixRTCMediaSession {
     
     private func applyMicrophoneMute(_ muted: Bool) {
         isMicrophoneMuted = muted
-        updateMicrophoneRecovery(audioEngine.recoveryState)
+        updateMicrophoneRecovery(audioEngine.recoverySnapshot.state)
         microphone.setMuted(isMicrophoneSuppressed)
     }
     
@@ -613,7 +634,18 @@ public final class MatrixRTCMediaSession {
             isFrontCamera.toggle()
             return
         }
-        isFrontCamera = try camera.switchCamera()
+        let retry = cameraRecovery == .unavailable
+        if retry {
+            updateCameraRecovery(.recovering)
+        }
+        do {
+            isFrontCamera = try camera.switchCamera()
+        } catch {
+            if retry {
+                updateCameraRecovery(.unavailable)
+            }
+            throw error
+        }
     }
     
     /// Anyone (us included) has video worth showing.

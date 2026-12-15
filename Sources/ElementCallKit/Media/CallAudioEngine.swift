@@ -52,12 +52,12 @@ final nonisolated class CallAudioEngine: @unchecked Sendable {
     }
     
     private var runState: RunState = .stopped
-    private let recoverySnapshot = Mutex<MatrixRTCMediaRecoveryState>(.ready)
+    private let recoveryStorage = Mutex<(state: MatrixRTCMediaRecoveryState, frameAttempt: UUID?)>((.ready, nil))
     private var recoveryChanged: (@Sendable () -> Void)?
     private var recovery = MediaRestart() {
         didSet {
+            recoveryStorage.withLock { $0 = (recovery.state, recovery.frameAttempt) }
             guard recovery.state != oldValue.state else { return }
-            recoverySnapshot.withLock { $0 = recovery.state }
             recoveryChanged?()
         }
     }
@@ -104,24 +104,6 @@ final nonisolated class CallAudioEngine: @unchecked Sendable {
         // this stops being true. A running engine that outlives the owner of its render blocks
         // renders from freed memory.
         engine.stop()
-    }
-    
-    /// Re-read the current state after crossing onto the main actor. An earlier
-    /// queued notification can arrive after a stop or a successful restart.
-    var recoveryState: MatrixRTCMediaRecoveryState {
-        recoverySnapshot.withLock { $0 }
-    }
-    
-    func observeRecovery(whileSuspended: Bool, _ changed: @escaping @Sendable () -> Void) {
-        queue.async { [weak self] in
-            guard let self else { return }
-            // A hold before the call attached has no matching stop on this engine.
-            if whileSuspended, runState == .stopped {
-                recovery = MediaRestart(state: .recovering)
-            }
-            recoveryChanged = changed
-            changed()
-        }
     }
     
     /// Installs the microphone sink. `receiver` runs on the real-time thread: copy and return.
@@ -271,6 +253,7 @@ final nonisolated class CallAudioEngine: @unchecked Sendable {
     private func startNow() {
         dispatchPrecondition(condition: .onQueue(queue))
         guard runState != .running, recovery.pending == nil else { return }
+        recovery.beginRetry()
         // Checked before *any* graph mutation, not just the input connect: the mixer-to-output
         // connect below is the same unprotected Objective-C call and fails the same way. Bailing
         // whole is also the honest answer -- with no session there is nothing to play out of
@@ -322,7 +305,6 @@ final nonisolated class CallAudioEngine: @unchecked Sendable {
             return
         }
         runState = .running
-        recovery = MediaRestart()
         // The hardware format is only real once the engine is running, and a restart after a route
         // change lands here with a different one.
         let format = engine.inputNode.outputFormat(forBus: 0)
@@ -354,7 +336,7 @@ final nonisolated class CallAudioEngine: @unchecked Sendable {
             if runState == .waitingForInput, !hardwareInputFormat.isUsable {
                 return
             }
-            stopNow()
+            stopNow(resuming: recovery.state != .ready)
             // One hop, so two notifications in quick succession cannot interleave a stop with a
             // start and leave the engine down.
             startNow()
@@ -410,5 +392,34 @@ final nonisolated class CallAudioEngine: @unchecked Sendable {
         engine.attach(node)
         engine.connect(node, to: engine.mainMixerNode, format: AudioFormat.float32)
         soundEffectNode = node
+    }
+}
+
+// MARK: - Capture recovery
+
+nonisolated extension CallAudioEngine {
+    /// Re-read the current state after crossing onto the main actor. An earlier
+    /// queued notification can arrive after a stop or a successful restart.
+    var recoverySnapshot: (state: MatrixRTCMediaRecoveryState, frameAttempt: UUID?) {
+        recoveryStorage.withLock { $0 }
+    }
+    
+    func confirmMicrophoneFrame(_ attempt: UUID) {
+        queue.async { [weak self] in
+            guard let self, runState == .running else { return }
+            recovery.confirmFrame(attempt)
+        }
+    }
+    
+    func observeRecovery(whileSuspended: Bool, _ changed: @escaping @Sendable () -> Void) {
+        queue.async { [weak self] in
+            guard let self else { return }
+            // A hold before the call attached has no matching stop on this engine.
+            if whileSuspended, runState == .stopped {
+                recovery = MediaRestart(state: .recovering)
+            }
+            recoveryChanged = changed
+            changed()
+        }
     }
 }

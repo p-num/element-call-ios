@@ -46,6 +46,25 @@ struct SystemInterruptionTests {
     }
     
     @Test
+    func idleAudioDeactivationDoesNotPutTheNextCallOnHold() async {
+        let controller = ElementCallController.fake(connection: .idle)
+        controller.isAudioEnabled = false
+        controller.audioSessionDidDeactivate()
+        controller.setPreviewState(callData: .init(isAudioCall: true, isStartingCall: false),
+                                   room: ElementCallFakeRoom(), connection: .connectingMedia)
+        let fixture = Fixture()
+        await fixture.call.start()
+        controller.installMediaSession(fixture.call)
+        #expect(fixture.transport.publishedInterruptions == [.normal])
+        controller.audioSessionDidActivate()
+        controller.audioSessionDidDeactivate()
+        #expect(fixture.transport.publishedInterruptions == [.normal, .interrupted])
+        controller.audioSessionDidActivate()
+        #expect(fixture.transport.publishedInterruptions == [.normal, .interrupted, .normal])
+        await fixture.call.disconnect()
+    }
+    
+    @Test
     func aPeerReportFollowsItsTileFromTheInitialSnapshotUntilClearOrReplacement() async throws {
         let fixture = Fixture()
         let transport = fixture.transport
@@ -148,6 +167,62 @@ struct SystemInterruptionTests {
         call.updateCameraRecovery(.unavailable)
         call.updateMicrophoneRecovery(.recovering)
         #expect(transport.publishedInterruptions == writes)
+    }
+    
+    @Test
+    func stalledCaptureTimesOutIndependentlyAndRetryWaitsForSuccess() async throws {
+        let clock = MatrixRTCManualClock()
+        let fixture = Fixture(clock: clock)
+        try await fixture.start()
+        let call = fixture.call
+        call.updateMicrophoneRecovery(.recovering)
+        try await waitForMediaState { clock.sleeperDeadlines == [.seconds(10)] }
+        clock.advance(by: .seconds(9))
+        call.updateCameraRecovery(.recovering)
+        try await waitForMediaState { clock.sleeperDeadlines.contains(.seconds(19)) }
+        #expect(fixture.transport.publishedInterruptions == [.resuming])
+        clock.advance(by: .seconds(1))
+        try await waitForMediaState { call.microphoneRecovery == .unavailable }
+        #expect(call.cameraRecovery == .recovering)
+        #expect(fixture.transport.publishedInterruptions.last == .unavailable)
+        
+        await call.setMicrophoneMuted(true)
+        #expect(fixture.transport.publishedInterruptions.last == .resuming)
+        clock.advance(by: .seconds(9))
+        try await waitForMediaState { call.cameraRecovery == .unavailable }
+        call.updateCameraRecovery(.recovering)
+        #expect(fixture.transport.publishedInterruptions.last == .resuming)
+        call.updateCameraRecovery(.unavailable)
+        #expect(fixture.transport.publishedInterruptions.last == .unavailable)
+        call.updateCameraRecovery(.recovering)
+        call.updateCameraRecovery(.ready)
+        #expect(fixture.transport.publishedInterruptions.suffix(2) == [.resuming, .normal])
+        await call.disconnect()
+    }
+    
+    @Test
+    func anotherHoldOrIntentionalOffCancelsCaptureDeadlines() async throws {
+        let clock = MatrixRTCManualClock()
+        let fixture = Fixture(clock: clock)
+        try await fixture.start()
+        let call = fixture.call
+        call.updateMicrophoneRecovery(.recovering)
+        try await waitForMediaState { clock.sleeperDeadlines.contains(.seconds(10)) }
+        fixture.controller.setSystemInterrupted(true)
+        try await waitForMediaState { clock.sleeperDeadlines.isEmpty }
+        clock.advance(by: .seconds(10))
+        #expect(fixture.transport.publishedInterruptions.last == .interrupted)
+        fixture.controller.setSystemInterrupted(false)
+        call.updateCameraRecovery(.recovering)
+        try await waitForMediaState { clock.sleeperDeadlines.contains(.seconds(20)) }
+        try await call.setCameraEnabled(false)
+        try await waitForMediaState { clock.sleeperDeadlines.isEmpty }
+        clock.advance(by: .seconds(10))
+        #expect(fixture.transport.publishedInterruptions.last == .normal)
+        call.updateMicrophoneRecovery(.recovering)
+        try await waitForMediaState { clock.sleeperDeadlines.contains(.seconds(30)) }
+        await call.disconnect()
+        try await waitForMediaState { clock.sleeperDeadlines.isEmpty }
     }
     
     @Test
@@ -387,9 +462,9 @@ struct SystemInterruptionTests {
         let call: MatrixRTCMediaSession
         let controller: ElementCallController
         
-        init(holdingPublish kind: FfiStreamKind? = nil) {
+        init(holdingPublish kind: FfiStreamKind? = nil, clock: any Clock<Duration> = ContinuousClock()) {
             transport = FakeMediaSession(holdingPublish: kind)
-            call = MatrixRTCMediaSession(localMemberID: "me", mediaSession: transport, capturesCamera: false, capturesMicrophone: false)
+            call = MatrixRTCMediaSession(localMemberID: "me", mediaSession: transport, clock: clock, capturesCamera: false, capturesMicrophone: false)
             controller = ElementCallController.fake(connection: .connected, call: call)
             controller.isAudioEnabled = false
         }
