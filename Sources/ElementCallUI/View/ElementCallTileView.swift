@@ -142,8 +142,8 @@ struct ElementCallTileView: View, Equatable {
         isSpotlight || appearance == .fullscreen || appearance == .fullBleed
     }
     
-    private var peerBadgeOffset: CGFloat {
-        guard isLarge, size.height > Self.largeAvatarDiameter * 2 else { return 0 }
+    private func peerBadgeOffset(height: CGFloat) -> CGFloat {
+        guard isLarge, height > Self.largeAvatarDiameter * 2 else { return 0 }
         // Leave the space below the avatar to the decryption indicator when both are visible.
         let distance = Self.largeAvatarDiameter / 2 + 24
         return appearance == .fullBleed && tile.isMediaInterrupted ? -distance : distance
@@ -166,15 +166,20 @@ struct ElementCallTileView: View, Equatable {
             }
             
             if let message = tile.peerInterruptionLabel {
-                badge {
-                    Text(message)
-                        .multilineTextAlignment(.center)
-                        .lineLimit(2)
-                        .minimumScaleFactor(0.7)
-                        .accessibilityIdentifier(ElementCallAccessibilityIdentifiers.peerInterruption)
+                GeometryReader { geometry in
+                    // Reserve the top edge for a raised hand, otherwise keep the initial visible.
+                    let atTop = !isLarge && tile.handPosition == nil
+                    badge {
+                        Text(message)
+                            .multilineTextAlignment(.center)
+                            .lineLimit(2)
+                            .minimumScaleFactor(0.7)
+                            .accessibilityIdentifier(ElementCallAccessibilityIdentifiers.peerInterruption)
+                    }
+                    .padding(4)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: atTop ? .top : .center)
+                    .offset(y: peerBadgeOffset(height: geometry.size.height))
                 }
-                .padding(.horizontal, 4)
-                .offset(y: peerBadgeOffset)
                 .allowsHitTesting(false)
             }
             
