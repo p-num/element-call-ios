@@ -8,3 +8,5 @@
 "element_call_camera_interrupted" = "دوربین قطع شده است";
 "element_call_capture_interrupted" = "میکروفون و دوربین قطع شده‌اند";
 "element_call_a11y_swap_tiles" = "جابه‌جایی تصویرها";
+"element_call_on_hold" = "تماس موقتاً در حالت انتظار است";
+"element_call_media_interrupted" = "صدا یا تصویر قطع شده است";

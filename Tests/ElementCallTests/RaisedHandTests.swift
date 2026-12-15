@@ -166,7 +166,8 @@ struct RaisedHandControlTests {
                               handRaisedAtMs: 5,
                               handRaisedPosition: 3,
                               connection: .connected,
-                              unableToDecrypt: nil)
+                              unableToDecrypt: nil,
+                              interruption: nil)
         #expect(MatrixRTCTile(ffi, localMemberID: "me").handRaisedPosition == 3)
     }
     

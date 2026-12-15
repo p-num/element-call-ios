@@ -141,7 +141,7 @@ final nonisolated class CameraCapturer: NSObject, AVCaptureVideoDataOutputSample
         let session = state.withLock { state -> AVCaptureSession? in
             guard state.isSuspended != suspended else { return nil }
             state.isSuspended = suspended
-            state.recovery = MediaRestart()
+            state.recovery = MediaRestart(state: !suspended && state.session != nil ? .recovering : .ready)
             if suspended, state.session != nil {
                 state.isInterrupted = true
             }
@@ -227,7 +227,8 @@ final nonisolated class CameraCapturer: NSObject, AVCaptureVideoDataOutputSample
         let changed = state.withLock { state in
             guard state.session === session, !state.isSuspended else { return false }
             let hadRecovery = state.recovery.state != .ready
-            state.recovery = MediaRestart()
+            // A failed reopen after hold stays unavailable until we actually regain capture.
+            state.recovery = MediaRestart(state: interrupted && hadRecovery ? .unavailable : .ready)
             guard state.isInterrupted != interrupted else { return hadRecovery }
             state.isInterrupted = interrupted
             return true

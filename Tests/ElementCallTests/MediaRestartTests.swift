@@ -13,6 +13,17 @@ import Testing
 @MainActor
 struct MediaRestartTests {
     @Test
+    func resumeReportsTheFirstAttemptEvenWithoutARetry() {
+        var resuming = MediaRestart(state: .recovering)
+        #expect(resuming.state == .recovering)
+        resuming.stopRetrying()
+        #expect(resuming.state == .unavailable)
+        resuming = MediaRestart(state: .recovering)
+        let scheduled = resuming.schedule()
+        #expect(scheduled?.delayMilliseconds == 300)
+    }
+    
+    @Test
     func onlyOneRetryCanRunAndTheBudgetIsBounded() throws {
         var recovery = MediaRestart()
         #expect(recovery.state == .ready)

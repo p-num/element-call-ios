@@ -36,6 +36,16 @@ public nonisolated struct ElementCallTile: Identifiable, Equatable, Sendable {
     public internal(set) var stats: String?
     /// Whether this tile's media is arriving and can be shown (034 R29, R33, R34).
     public internal(set) var mediaState: ElementCallTileMediaState = .live
+    var peerInterruption: MatrixRTCPeerInterruption?
+    
+    var peerInterruptionLabel: String? {
+        switch peerInterruption {
+        case .interrupted: LetroL10n.onHold
+        case .resuming: LetroL10n.captureResuming
+        case .unavailable: LetroL10n.mediaInterrupted
+        case nil: nil
+        }
+    }
     
     public var memberID: String {
         id.memberID

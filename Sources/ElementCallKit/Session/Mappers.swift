@@ -301,6 +301,13 @@ nonisolated extension MatrixRTCTile {
                   handRaisedPosition: tile.handRaisedPosition.map(Int.init),
                   connection: .init(tile.connection),
                   unableToDecrypt: tile.unableToDecrypt.map(MatrixRTCUnableToDecrypt.init))
+        guard !isLocal, kind == .person, connection == .connected else { return }
+        peerInterruption = switch tile.interruption {
+        case .interrupted: .interrupted
+        case .resuming: .resuming
+        case .unavailable: .unavailable
+        case .normal, nil: nil
+        }
     }
 }
 

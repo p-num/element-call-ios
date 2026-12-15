@@ -84,6 +84,7 @@ public final class MatrixRTCMediaSession {
     public private(set) var isMicrophoneMuted = false
     public private(set) var isCameraEnabled = false
     private var isSystemInterrupted = false
+    @ObservationIgnored private var reportedInterruption: FfiCallInterruption?
     private var isCameraCaptureInterrupted = false
     public private(set) var microphoneRecovery: MatrixRTCMediaRecoveryState = .ready
     public private(set) var cameraRecovery: MatrixRTCMediaRecoveryState = .ready
@@ -311,6 +312,7 @@ public final class MatrixRTCMediaSession {
         apply(mediaSession.roster())
         apply(mediaSession.localState())
         apply(mediaSession.interruptions())
+        reportCaptureStatus()
     }
     
     /// The transport's roster, read once: it is the whole call every time, which is the cost the tile
@@ -345,10 +347,30 @@ public final class MatrixRTCMediaSession {
     
     // MARK: - Capture availability
     
+    private func reportInterruption(_ kind: FfiCallInterruption) {
+        guard !hasEnded, kind != reportedInterruption else { return }
+        reportedInterruption = kind
+        // The core owns the publisher, grant and write order, including reconnects.
+        mediaSession.setInterruption(kind: kind)
+    }
+    
+    private func reportCaptureStatus() {
+        if isSystemInterrupted {
+            reportInterruption(.interrupted)
+        } else if microphoneRecovery == .unavailable || cameraRecovery == .unavailable {
+            reportInterruption(.unavailable)
+        } else if microphoneRecovery == .recovering || cameraRecovery == .recovering {
+            reportInterruption(.resuming)
+        } else {
+            reportInterruption(.normal)
+        }
+    }
+    
     func updateMicrophoneRecovery(_ state: MatrixRTCMediaRecoveryState) {
         let visible: MatrixRTCMediaRecoveryState = isMicrophoneSuppressed || microphoneTrack == nil ? .ready : state
         if microphoneRecovery != visible {
             microphoneRecovery = visible
+            reportCaptureStatus()
         }
     }
     
@@ -356,22 +378,27 @@ public final class MatrixRTCMediaSession {
         let visible: MatrixRTCMediaRecoveryState = !isCameraEnabled || isSystemInterrupted || hasEnded ? .ready : state
         if cameraRecovery != visible {
             cameraRecovery = visible
+            reportCaptureStatus()
         }
     }
     
     package func setSystemInterrupted(_ interrupted: Bool) {
         guard !hasEnded, isSystemInterrupted != interrupted else { return }
         isSystemInterrupted = interrupted
-        if interrupted {
-            updateMicrophoneRecovery(.ready)
-            updateCameraRecovery(.ready)
-        }
         microphone.setMuted(isMicrophoneSuppressed)
         if capturesCamera, cameraTrack != nil {
             camera.setSuspended(interrupted)
             // Keep the publication muted while the camera is reopening.
             isCameraCaptureInterrupted = camera.isInterrupted
         }
+        // Publish one combined state. A stopped source must not clear the other source's recovery.
+        let wantsMicrophone = !isMicrophoneSuppressed && microphoneTrack != nil
+        if !interrupted, wantsMicrophone || isCameraEnabled {
+            reportInterruption(.resuming)
+        }
+        microphoneRecovery = wantsMicrophone && capturesMicrophone ? .recovering : .ready
+        cameraRecovery = !interrupted && isCameraEnabled && capturesCamera ? camera.recoveryState : .ready
+        reportCaptureStatus()
         // A slow transport acknowledgement for one source must not delay the other.
         if microphoneTrack != nil {
             Task { [weak self] in await self?.reconcileMicrophoneMute() }
@@ -410,7 +437,7 @@ public final class MatrixRTCMediaSession {
         // starting it and reconcile the latest choice, rather than restoring the join-time value.
         microphone.setMuted(isMicrophoneSuppressed)
         if capturesMicrophone {
-            audioEngine.observeRecovery { [weak self] in
+            audioEngine.observeRecovery(whileSuspended: isSystemInterrupted) { [weak self] in
                 Task { @MainActor in
                     guard let session = self else { return }
                     session.updateMicrophoneRecovery(session.audioEngine.recoveryState)
@@ -1066,6 +1093,7 @@ public final class MatrixRTCMediaSession {
     }
     
     private func apply(_ roster: FfiTileRoster) {
+        guard !hasEnded else { return }
         let mapped = MatrixRTCTileRoster(roster, localMemberID: localMemberID)
         // Bail before assigning, for the reason `refreshParticipants` gives: every tile view reads
         // this, and per-tile state publishes immediately rather than waiting out the model's

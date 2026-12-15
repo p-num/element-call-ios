@@ -17,7 +17,11 @@ nonisolated struct MediaRestart: Sendable {
     private static let delays = [300, 900, 1800]
     private var attempts = 0
     private(set) var pending: Ticket?
-    private(set) var state: MatrixRTCMediaRecoveryState = .ready
+    private(set) var state: MatrixRTCMediaRecoveryState
+    
+    init(state: MatrixRTCMediaRecoveryState = .ready) {
+        self.state = state
+    }
     
     mutating func schedule() -> Ticket? {
         guard pending == nil else { return nil }

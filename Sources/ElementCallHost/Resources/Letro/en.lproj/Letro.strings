@@ -8,3 +8,5 @@
 "element_call_camera_interrupted" = "Camera interrupted";
 "element_call_capture_interrupted" = "Microphone and camera interrupted";
 "element_call_a11y_swap_tiles" = "Swap video tiles";
+"element_call_on_hold" = "Temporarily on hold";
+"element_call_media_interrupted" = "Media interrupted";

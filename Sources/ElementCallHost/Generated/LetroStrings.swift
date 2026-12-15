@@ -15,8 +15,12 @@ package nonisolated enum LetroL10n {
   package static var captureInterrupted: String { ElementCallLocalization.string("Letro", "element_call_capture_interrupted") }
   /// Resuming call…
   package static var captureResuming: String { ElementCallLocalization.string("Letro", "element_call_capture_resuming") }
+  /// Media interrupted
+  package static var mediaInterrupted: String { ElementCallLocalization.string("Letro", "element_call_media_interrupted") }
   /// Microphone interrupted
   package static var microphoneInterrupted: String { ElementCallLocalization.string("Letro", "element_call_microphone_interrupted") }
+  /// Temporarily on hold
+  package static var onHold: String { ElementCallLocalization.string("Letro", "element_call_on_hold") }
   /// Video call · Calling…
   package static var videoCalling: String { ElementCallLocalization.string("Letro", "element_call_video_calling") }
   /// Video call · Ringing…

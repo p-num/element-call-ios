@@ -528,6 +528,7 @@ public final class ElementCallScreenViewModel {
                                  isLocalMicrophoneMuted: call.isMicrophoneMuted,
                                  localHasVideo: call.isCameraEnabled && !call.isCameraInterrupted,
                                  missingKeys: call.membersMissingKeys,
+                                 showsPeerInterruptions: state.connection == .connected && !state.isOwnMediaReconnecting && !call.interruptions.isOwnMembershipLapsed && !call.hasEnded,
                                  // The flag is read before any stats, so that with the overlay down
                                  // none of them enters this method's observation access list.
                                  // `receiveStats` is rewritten every second whether anyone is looking
@@ -618,6 +619,7 @@ public final class ElementCallScreenViewModel {
                       isLocalMicrophoneMuted: Bool,
                       localHasVideo: Bool,
                       missingKeys: Set<String> = [],
+                      showsPeerInterruptions: Bool = true,
                       stats: (MatrixRTCTile) -> String? = { _ in nil }) -> [ElementCallTile] {
         func tile(_ ref: MatrixRTCTileRef) -> ElementCallTile {
             if let detail = roster.detail[ref.id] {
@@ -653,7 +655,8 @@ public final class ElementCallScreenViewModel {
                                    stats: stats(tile),
                                    mediaState: mediaState(connection: tile.connection,
                                                           unableToDecrypt: tile.unableToDecrypt,
-                                                          isMissingKeys: missingKeys.contains(tile.memberID)))
+                                                          isMissingKeys: missingKeys.contains(tile.memberID)),
+                                   peerInterruption: showsPeerInterruptions ? tile.peerInterruption : nil)
                 // Our own mute and camera come from the call, not the tile: see `withLocalMedia`.
                 .withLocalMedia(isMicrophoneMuted: isLocalMicrophoneMuted, hasVideo: localHasVideo)
         }

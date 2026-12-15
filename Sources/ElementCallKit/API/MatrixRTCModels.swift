@@ -301,6 +301,7 @@ public nonisolated struct MatrixRTCTile: Sendable, Hashable, Identifiable {
     /// Why this tile's media does not decrypt, once it has failed for the core's key grace; nil
     /// while it decrypts. Always nil on our own tile, which is local capture.
     public let unableToDecrypt: MatrixRTCUnableToDecrypt?
+    package internal(set) var peerInterruption: MatrixRTCPeerInterruption?
     
     public var memberID: String {
         id.memberID

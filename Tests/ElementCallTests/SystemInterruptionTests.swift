@@ -7,12 +7,145 @@
 
 @testable import ElementCallHost
 @testable import ElementCallKit
-import ElementCallUI
+@testable import ElementCallUI
 import MatrixRtc
 import Testing
 
 @MainActor
 struct SystemInterruptionTests {
+    private func peer(_ id: String, _ status: FfiCallInterruption?, kind: FfiTileKind = .person, connection: FfiConnectionState = .connected) -> FfiCallTile {
+        FfiCallTile(memberId: id,
+                    kind: kind,
+                    userId: "@peer:example.org",
+                    deviceId: id,
+                    hero: false,
+                    hasVideo: false,
+                    microphoneMuted: true,
+                    speaking: false,
+                    handRaisedAtMs: nil,
+                    handRaisedPosition: nil,
+                    connection: connection,
+                    unableToDecrypt: nil,
+                    interruption: status)
+    }
+    
+    @Test
+    func seedTheCurrentSignalOnceWithoutClearingAnExistingHold() async {
+        for held in [false, true] {
+            let fixture = Fixture()
+            fixture.controller.setSystemInterrupted(held)
+            await fixture.call.start()
+            fixture.controller.setSystemInterrupted(held)
+            #expect(fixture.transport.publishedInterruptions == [held ? .interrupted : .normal])
+            await fixture.call.disconnect()
+        }
+    }
+    
+    @Test
+    func aPeerReportFollowsItsTileFromTheInitialSnapshotUntilClearOrReplacement() async throws {
+        let fixture = Fixture()
+        let transport = fixture.transport
+        transport.sendRoster([peer("one", .interrupted), peer("two", nil), peer("one", .interrupted, kind: .screenShare)])
+        await fixture.call.start()
+        let model = ElementCallScreenViewModel(controller: fixture.controller)
+        func labels() -> [String?] {
+            model.context.viewState.tiles.map(\.peerInterruptionLabel)
+        }
+        try await waitForMediaState { labels() == [LetroL10n.onHold, nil, nil] }
+        transport.sendRoster([peer("two", nil), peer("one", .resuming)])
+        try await waitForMediaState { labels() == [nil, LetroL10n.captureResuming] }
+        transport.sendRoster([peer("one", .unavailable)])
+        try await waitForMediaState { labels() == [LetroL10n.mediaInterrupted] }
+        transport.sendRoster([peer("one", .normal)])
+        try await waitForMediaState { labels() == [nil] }
+        transport.sendRoster([peer("one", .interrupted)])
+        try await waitForMediaState { labels() == [LetroL10n.onHold] }
+        transport.sendRoster([peer("one", .interrupted, connection: .reconnecting)])
+        try await waitForMediaState { labels() == [nil] }
+        transport.sendRoster([peer("one", .interrupted)])
+        try await waitForMediaState { labels() == [LetroL10n.onHold] }
+        transport.sendRoster([peer("replacement", nil)])
+        try await waitForMediaState { labels() == [nil] && model.context.viewState.tiles.first?.memberID == "replacement" }
+        transport.sendRoster([peer("replacement", .interrupted)])
+        try await waitForMediaState { labels() == [LetroL10n.onHold] }
+        await fixture.call.disconnect()
+        try await waitForMediaState { labels().compactMap { $0 }.isEmpty }
+    }
+    
+    @Test
+    func noBannerForOurOwnTileOrWhileTheCallIsConnecting() async throws {
+        let fixture = Fixture()
+        let local = MatrixRTCTile(peer("me", .interrupted), localMemberID: "me")
+        #expect(local.peerInterruption == nil)
+        fixture.transport.sendRoster([peer("one", .interrupted)])
+        await fixture.call.start()
+        let connecting = ElementCallController.fake(connection: .connectingMedia, call: fixture.call)
+        let model = ElementCallScreenViewModel(controller: connecting)
+        try await waitForMediaState { model.context.viewState.tiles.count == 1 }
+        #expect(model.context.viewState.tiles.first?.peerInterruptionLabel == nil)
+        await fixture.call.disconnect()
+    }
+    
+    @Test
+    func onlyTheFinalReleaseResumesAndNewerUserChoicesWin() async throws {
+        let fixture = Fixture()
+        try await fixture.start()
+        let call = fixture.call
+        let transport = fixture.transport
+        fixture.controller.setSystemInterrupted(true)
+        fixture.controller.audioSessionDidDeactivate()
+        await call.setMicrophoneMuted(true)
+        fixture.controller.setSystemInterrupted(false)
+        #expect(transport.publishedInterruptions == [.interrupted])
+        fixture.controller.audioSessionDidActivate()
+        try await fixture.waitForMute(microphone: true, camera: false)
+        #expect(transport.publishedInterruptions == [.interrupted, .resuming, .normal])
+        #expect(call.isMicrophoneMuted)
+        call.updateCameraRecovery(.recovering)
+        call.updateCameraRecovery(.unavailable)
+        call.updateMicrophoneRecovery(.recovering)
+        #expect(transport.publishedInterruptions.suffix(2) == [.resuming, .unavailable])
+        try await call.setCameraEnabled(false)
+        #expect(transport.publishedInterruptions.last == .normal)
+        await call.disconnect()
+    }
+    
+    @Test
+    func resumeWithNothingEnabledClearsWithoutAnnouncingADeviceRestart() async throws {
+        let fixture = Fixture()
+        try await fixture.start()
+        fixture.controller.setSystemInterrupted(true)
+        fixture.controller.applySystemMute(true)
+        fixture.controller.setCameraEnabled(false)
+        fixture.controller.setSystemInterrupted(false)
+        #expect(fixture.transport.publishedInterruptions == [.interrupted, .normal])
+        #expect(fixture.call.isMicrophoneMuted)
+        #expect(!fixture.call.isCameraEnabled)
+        await fixture.call.disconnect()
+    }
+    
+    @Test
+    func failureOutranksPendingRecoveryAndLateCallbacksAreInert() async throws {
+        let fixture = Fixture()
+        try await fixture.start()
+        let call = fixture.call
+        let transport = fixture.transport
+        call.updateMicrophoneRecovery(.unavailable)
+        call.updateCameraRecovery(.recovering)
+        #expect(transport.publishedInterruptions == [.unavailable])
+        await call.setMicrophoneMuted(true)
+        #expect(transport.publishedInterruptions == [.unavailable, .resuming])
+        call.updateCameraRecovery(.ready)
+        fixture.controller.setSystemInterrupted(true)
+        #expect(transport.publishedInterruptions.suffix(2) == [.normal, .interrupted])
+        await call.disconnect()
+        let writes = transport.publishedInterruptions
+        fixture.controller.setSystemInterrupted(false)
+        call.updateCameraRecovery(.unavailable)
+        call.updateMicrophoneRecovery(.recovering)
+        #expect(transport.publishedInterruptions == writes)
+    }
+    
     @Test
     func recoveryIsIndependentPerSourceAndSilentAfterUserOffOrEnd() async throws {
         let fixture = Fixture()

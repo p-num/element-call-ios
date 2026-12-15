@@ -112,9 +112,13 @@ final nonisolated class CallAudioEngine: @unchecked Sendable {
         recoverySnapshot.withLock { $0 }
     }
     
-    func observeRecovery(_ changed: @escaping @Sendable () -> Void) {
+    func observeRecovery(whileSuspended: Bool, _ changed: @escaping @Sendable () -> Void) {
         queue.async { [weak self] in
             guard let self else { return }
+            // A hold before the call attached has no matching stop on this engine.
+            if whileSuspended, runState == .stopped {
+                recovery = MediaRestart(state: .recovering)
+            }
             recoveryChanged = changed
             changed()
         }
@@ -184,7 +188,8 @@ final nonisolated class CallAudioEngine: @unchecked Sendable {
     func stop() {
         queue.async { [weak self] in
             guard let self else { return }
-            stopNow()
+            // A successful first start after a hold must notify even when it needs no retries.
+            stopNow(resuming: true)
             MatrixRTCLog.info("Audio engine stopped")
         }
     }
@@ -254,9 +259,9 @@ final nonisolated class CallAudioEngine: @unchecked Sendable {
         return InputStreamFormat(engine.inputNode.outputFormat(forBus: 0))
     }
     
-    private func stopNow() {
+    private func stopNow(resuming: Bool = false) {
         dispatchPrecondition(condition: .onQueue(queue))
-        recovery = MediaRestart()
+        recovery = MediaRestart(state: resuming ? .recovering : .ready)
         if runState == .running {
             engine.stop()
         }

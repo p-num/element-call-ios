@@ -142,6 +142,13 @@ struct ElementCallTileView: View, Equatable {
         isSpotlight || appearance == .fullscreen || appearance == .fullBleed
     }
     
+    private var peerBadgeOffset: CGFloat {
+        guard isLarge, size.height > Self.largeAvatarDiameter * 2 else { return 0 }
+        // Leave the space below the avatar to the decryption indicator when both are visible.
+        let distance = Self.largeAvatarDiameter / 2 + 24
+        return appearance == .fullBleed && tile.isMediaInterrupted ? -distance : distance
+    }
+    
     var body: some View {
         ZStack {
             // The gestures belong to the picture, and the chrome is layered over it rather than
@@ -156,6 +163,19 @@ struct ElementCallTileView: View, Equatable {
             case .fullscreen:
                 // Drawn by the screen instead, where the controls' clearance is known.
                 EmptyView()
+            }
+            
+            if let message = tile.peerInterruptionLabel {
+                badge {
+                    Text(message)
+                        .multilineTextAlignment(.center)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.7)
+                        .accessibilityIdentifier(ElementCallAccessibilityIdentifiers.peerInterruption)
+                }
+                .padding(.horizontal, 4)
+                .offset(y: peerBadgeOffset)
+                .allowsHitTesting(false)
             }
             
             if let stats = tile.stats {
@@ -738,6 +758,12 @@ struct ElementCallTileView_Previews: PreviewProvider, TestablePreview {
             .environment(\.colorScheme, .dark)
     }
     
+    private static func peer(_ interruption: MatrixRTCPeerInterruption) -> ElementCallTile {
+        var tile = Fixtures.bob
+        tile.peerInterruption = interruption
+        return tile
+    }
+    
     static var previews: some View {
         tileView(Fixtures.carol)
             .previewDisplayName("Speaking")
@@ -774,6 +800,12 @@ struct ElementCallTileView_Previews: PreviewProvider, TestablePreview {
         // Bare on purpose: its chrome is ``ElementCallFullscreenChrome``, drawn by the screen.
         tileView(Fixtures.carol, appearance: .fullscreen)
             .previewDisplayName("Full screen")
+        tileView(peer(.interrupted), appearance: .fullBleed, isNameHidden: true, size: CGSize(width: 375, height: 667))
+            .previewDisplayName("Peer on hold")
+        tileView(peer(.resuming))
+            .previewDisplayName("Peer resuming")
+        tileView(peer(.unavailable), appearance: .floating, isNameHidden: true, size: CGSize(width: 100, height: 142))
+            .previewDisplayName("Peer media interrupted")
     }
 }
 
