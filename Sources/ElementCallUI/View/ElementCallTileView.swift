@@ -167,8 +167,11 @@ struct ElementCallTileView: View, Equatable {
             
             if let message = tile.peerInterruptionLabel {
                 GeometryReader { geometry in
-                    // Reserve the top edge for a raised hand, otherwise keep the initial visible.
-                    let atTop = !isLarge && tile.handPosition == nil
+                    // A raised hand owns the leading corner. A narrow floating tile has
+                    // space below the initial instead of beside the hand.
+                    let atTop = !isLarge || geometry.size.height <= Self.largeAvatarDiameter * 2
+                    let besideHand = atTop && tile.handPosition != nil && !isHandInNamePill
+                    let atBottom = besideHand && appearance == .floating && !tile.isMediaInterrupted
                     badge {
                         Text(message)
                             .multilineTextAlignment(.center)
@@ -177,7 +180,8 @@ struct ElementCallTileView: View, Equatable {
                             .accessibilityIdentifier(ElementCallAccessibilityIdentifiers.peerInterruption)
                     }
                     .padding(4)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: atTop ? .top : .center)
+                    .padding(.leading, besideHand && !atBottom ? 60 : 0)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: atBottom ? .bottom : atTop ? .top : .center)
                     .offset(y: peerBadgeOffset(height: geometry.size.height))
                 }
                 .allowsHitTesting(false)
@@ -763,8 +767,8 @@ struct ElementCallTileView_Previews: PreviewProvider, TestablePreview {
             .environment(\.colorScheme, .dark)
     }
     
-    private static func peer(_ interruption: MatrixRTCPeerInterruption) -> ElementCallTile {
-        var tile = Fixtures.bob
+    private static func peer(_ interruption: MatrixRTCPeerInterruption, handPosition: Int? = nil) -> ElementCallTile {
+        var tile = handPosition.map { Fixtures.tile("Bob", handPosition: $0) } ?? Fixtures.bob
         tile.peerInterruption = interruption
         return tile
     }
@@ -811,6 +815,10 @@ struct ElementCallTileView_Previews: PreviewProvider, TestablePreview {
             .previewDisplayName("Peer resuming")
         tileView(peer(.unavailable), appearance: .floating, isNameHidden: true, size: CGSize(width: 100, height: 142))
             .previewDisplayName("Peer media interrupted")
+        tileView(peer(.interrupted, handPosition: 12), size: CGSize(width: 180, height: 135))
+            .previewDisplayName("Held with hand raised")
+        tileView(peer(.interrupted), appearance: .fullBleed, isNameHidden: true, size: CGSize(width: 640, height: 360))
+            .previewDisplayName("Held in landscape")
     }
 }
 
