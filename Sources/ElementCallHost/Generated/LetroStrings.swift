@@ -21,6 +21,10 @@ package nonisolated enum LetroL10n {
   package static var microphoneInterrupted: String { ElementCallLocalization.string("Letro", "element_call_microphone_interrupted") }
   /// Temporarily on hold
   package static var onHold: String { ElementCallLocalization.string("Letro", "element_call_on_hold") }
+  /// %1$@: %2$@
+  package static func peerInterruption(_ p1: Any, _ p2: Any) -> String {
+    ElementCallLocalization.string("Letro", "element_call_peer_interruption", String(describing: p1), String(describing: p2))
+  }
   /// Video call · Calling…
   package static var videoCalling: String { ElementCallLocalization.string("Letro", "element_call_video_calling") }
   /// Video call · Ringing…

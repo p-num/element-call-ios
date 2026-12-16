@@ -116,6 +116,65 @@ struct InterruptionEntriesTests {
     }
 }
 
+@Suite("Interruption notice")
+@MainActor
+struct InterruptionNoticeTests {
+    typealias Fixtures = ElementCallPreviewFixtures
+    
+    @Test
+    func firstInterruptedPersonTakesPrecedenceUntilAllPeersRecover() {
+        var own = Fixtures.alice
+        own.peerInterruption = .interrupted
+        var share = Fixtures.share("Carol")
+        share.peerInterruption = .unavailable
+        var state = Fixtures.connected(tiles: [own, share, Fixtures.bob])
+        state.updateCaptureInterruption(microphone: .unavailable, camera: .ready)
+        #expect(state.interruptionNotice?.message == LetroL10n.microphoneInterrupted)
+        
+        var heidi = Fixtures.tile("Heidi")
+        heidi.peerInterruption = .interrupted
+        state.tiles.append(heidi)
+        #expect(state.interruptionNotice?.message == "\u{2068}Heidi\u{2069}: Temporarily on hold")
+        var carol = Fixtures.carol
+        carol.peerInterruption = .resuming
+        state.tiles.insert(carol, at: 2)
+        #expect(state.interruptionNotice?.message == "\u{2068}Carol\u{2069}: Resuming call…")
+        state.tiles[2].peerInterruption = .unavailable
+        #expect(state.interruptionNotice?.message == "\u{2068}Carol\u{2069}: Media interrupted")
+        state.tiles.remove(at: 2)
+        #expect(state.interruptionNotice?.name == "Heidi")
+        state.tiles.removeLast()
+        #expect(state.interruptionNotice?.message == LetroL10n.microphoneInterrupted)
+        state.updateCaptureInterruption(microphone: .ready, camera: .ready)
+        #expect(state.interruptionNotice == nil)
+    }
+    
+    @Test
+    func missingProfileOrWhitespaceShowsOnlyTheStatus() {
+        var bob = Fixtures.bob
+        bob.peerInterruption = .interrupted
+        for name in [bob.userID, "", "  \n\t"] {
+            bob.displayName = name
+            let state = Fixtures.connected(tiles: [Fixtures.alice, bob], isDirect: true)
+            #expect(state.interruptionNotice?.message == LetroL10n.onHold)
+        }
+    }
+    
+    @Test
+    func reconnectAndTeardownHideTheNoticeEvenBeforeTileCleanup() {
+        var bob = Fixtures.bob
+        bob.peerInterruption = .resuming
+        bob.displayName = "  رضا\n  100% "
+        var state = Fixtures.connected(tiles: [Fixtures.alice, bob], isDirect: true)
+        state.isOwnMediaReconnecting = true
+        #expect(state.interruptionNotice == nil)
+        state.isOwnMediaReconnecting = false
+        #expect(state.interruptionNotice?.message == "\u{2068}رضا 100%\u{2069}: Resuming call…")
+        state.connection = .ended(.left)
+        #expect(state.interruptionNotice == nil)
+    }
+}
+
 /// What an interruption disables, and what it never does (034 R15).
 @Suite("Interrupted controls")
 @MainActor

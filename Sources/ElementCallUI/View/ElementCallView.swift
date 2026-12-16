@@ -122,21 +122,8 @@ struct ElementCallView: View {
                             .zIndex(2)
                     }
                     
-                    if let message = context.viewState.captureInterruption {
-                        Text(message)
-                            .font(style.theme.bodySMSemibold)
-                            .foregroundStyle(style.theme.textPrimary)
-                            .multilineTextAlignment(.center)
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 10)
-                            .background(style.theme.bgSubtleSecondary, in: RoundedRectangle(cornerRadius: 16))
-                            .padding(.horizontal, 16)
-                            .padding(.bottom, floatingControlsClearance + 12)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                            .allowsHitTesting(false)
-                            .onChange(of: message, initial: true) { _, text in
-                                AccessibilityNotification.Announcement(text).post()
-                            }
+                    if let notice = context.viewState.interruptionNotice {
+                        interruptionBanner(notice)
                             .zIndex(3)
                     }
                     
@@ -265,6 +252,41 @@ struct ElementCallView: View {
         }
         .onAppear { ElementCallIdleTimer.shared.screenAppeared(idleTimerScreen) }
         .onDisappear { ElementCallIdleTimer.shared.screenDisappeared(idleTimerScreen) }
+    }
+    
+    private func interruptionBanner(_ notice: ElementCallInterruptionNotice) -> some View {
+        let message = notice.message
+        return Group {
+            if let name = notice.name {
+                ViewThatFits(in: .horizontal) {
+                    Text(message)
+                        .fixedSize(horizontal: true, vertical: false)
+                    VStack(spacing: 2) {
+                        Text(name)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Text(notice.status)
+                    }
+                }
+            } else {
+                Text(message)
+            }
+        }
+        .font(style.theme.bodySMSemibold)
+        .foregroundStyle(style.theme.textPrimary)
+        .multilineTextAlignment(.center)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(style.theme.bgSubtleSecondary, in: RoundedRectangle(cornerRadius: 16))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(message))
+        .padding(.horizontal, 16)
+        .padding(.bottom, floatingControlsClearance + 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        .allowsHitTesting(false)
+        .onChange(of: message, initial: true) { _, text in
+            AccessibilityNotification.Announcement(text).post()
+        }
     }
     
     /// The stage is gone while minimized, so nothing declares the window. A small head range plus

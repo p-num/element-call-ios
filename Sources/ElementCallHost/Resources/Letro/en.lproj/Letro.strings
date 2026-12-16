@@ -10,3 +10,4 @@
 "element_call_a11y_swap_tiles" = "Swap video tiles";
 "element_call_on_hold" = "Temporarily on hold";
 "element_call_media_interrupted" = "Media interrupted";
+"element_call_peer_interruption" = "%1$@: %2$@";

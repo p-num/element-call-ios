@@ -75,24 +75,31 @@ struct SystemInterruptionTests {
             model.context.viewState.tiles.map(\.peerInterruptionLabel)
         }
         try await waitForMediaState { labels() == [LetroL10n.onHold, nil, nil] }
+        #expect(model.context.viewState.interruptionNotice?.message == LetroL10n.onHold)
         transport.sendRoster([peer("two", nil), peer("one", .resuming)])
         try await waitForMediaState { labels() == [nil, LetroL10n.captureResuming] }
+        #expect(model.context.viewState.interruptionNotice?.message == LetroL10n.captureResuming)
         transport.sendRoster([peer("one", .unavailable)])
         try await waitForMediaState { labels() == [LetroL10n.mediaInterrupted] }
+        #expect(model.context.viewState.interruptionNotice?.message == LetroL10n.mediaInterrupted)
         transport.sendRoster([peer("one", .normal)])
         try await waitForMediaState { labels() == [nil] }
+        #expect(model.context.viewState.interruptionNotice == nil)
         transport.sendRoster([peer("one", .interrupted)])
         try await waitForMediaState { labels() == [LetroL10n.onHold] }
         transport.sendRoster([peer("one", .interrupted, connection: .reconnecting)])
         try await waitForMediaState { labels() == [nil] }
+        #expect(model.context.viewState.interruptionNotice == nil)
         transport.sendRoster([peer("one", .interrupted)])
         try await waitForMediaState { labels() == [LetroL10n.onHold] }
         transport.sendRoster([peer("replacement", nil)])
         try await waitForMediaState { labels() == [nil] && model.context.viewState.tiles.first?.memberID == "replacement" }
+        #expect(model.context.viewState.interruptionNotice?.message == nil)
         transport.sendRoster([peer("replacement", .interrupted)])
         try await waitForMediaState { labels() == [LetroL10n.onHold] }
         await fixture.call.disconnect()
         try await waitForMediaState { labels().compactMap { $0 }.isEmpty }
+        #expect(model.context.viewState.interruptionNotice?.message == nil)
     }
     
     @Test
