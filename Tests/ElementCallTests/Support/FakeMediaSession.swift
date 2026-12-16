@@ -37,6 +37,8 @@ final class FakeMediaSession: MediaSessionProtocol, @unchecked Sendable {
     
     private struct State {
         var roster = FfiTileRoster(order: [], detail: [])
+        var participants: [FfiParticipant] = []
+        var participantReads = 0
         var published: [FfiPublishOptions] = []
         var publishedInterruptions: [FfiCallInterruption] = []
         var localMutes: [(kind: FfiStreamKind, muted: Bool)] = []
@@ -190,10 +192,6 @@ final class FakeMediaSession: MediaSessionProtocol, @unchecked Sendable {
         state.withLock { $0.detailWindows.append((offset, len, also)) }
     }
     
-    func participants() -> [FfiParticipant] {
-        []
-    }
-    
     func unverifiedParticipants() -> [String] {
         []
     }
@@ -217,6 +215,21 @@ final class FakeMediaSession: MediaSessionProtocol, @unchecked Sendable {
 }
 
 extension FakeMediaSession {
+    var participantReads: Int {
+        state.withLock { $0.participantReads }
+    }
+    
+    func setParticipants(_ participants: [FfiParticipant]) {
+        state.withLock { $0.participants = participants }
+    }
+    
+    func participants() -> [FfiParticipant] {
+        state.withLock {
+            $0.participantReads += 1
+            return $0.participants
+        }
+    }
+    
     func sendRoster(_ tiles: [FfiCallTile]) {
         let order = tiles.map { FfiTileRef(id: .init(memberId: $0.memberId, kind: $0.kind), userId: $0.userId, hero: $0.hero) }
         let next = FfiTileRoster(order: order, detail: tiles)

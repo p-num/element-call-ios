@@ -347,9 +347,8 @@ public nonisolated struct MatrixRTCTile: Sendable, Hashable, Identifiable {
 ///
 /// One of these exists for **every** tile in the call, always — the order is never truncated — so
 /// the set a UI is *not* drawing is computable from it, which is what drives releasing subscriptions.
-/// Detail arrives only for the tiles inside the declared window, which is everything by default; a
-/// tile outside it still has ``userID``, which is what a name and an avatar resolve through, so it
-/// draws as an avatar tile rather than an empty one.
+/// Detail covers the declared window and the person named by a call-wide interruption notice.
+/// A tile without detail still has ``userID``, which resolves its name and avatar.
 public nonisolated struct MatrixRTCTileRef: Sendable, Hashable {
     public let id: MatrixRTCTileID
     public let userID: String
@@ -371,6 +370,8 @@ public nonisolated struct MatrixRTCTileRoster: Sendable, Equatable {
     /// exactly that reason: the two are the same length only while the detail window is the default
     /// one, and joining by position is a silent wrong answer rather than a crash the day it is not.
     public let detail: [MatrixRTCTileID: MatrixRTCTile]
+    /// The first interrupted peer in membership order when several have interrupted media.
+    package internal(set) var interruptionNoticeMemberID: String?
     
     public init(order: [MatrixRTCTileRef], detail: [MatrixRTCTileID: MatrixRTCTile]) {
         self.order = order

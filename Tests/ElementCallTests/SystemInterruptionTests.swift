@@ -103,6 +103,39 @@ struct SystemInterruptionTests {
     }
     
     @Test
+    func simultaneousInterruptionsFollowMembershipWhileTilesChangeRank() async throws {
+        let fixture = Fixture()
+        let transport = fixture.transport
+        await fixture.call.start()
+        let model = ElementCallScreenViewModel(controller: fixture.controller)
+        let initialReads = transport.participantReads
+        transport.setParticipants(["one", "two"].map {
+            FfiParticipant(memberId: $0, userId: "@peer:example.org", deviceId: $0, isLocal: false,
+                           connection: .connected, unableToDecrypt: nil, streams: [], handRaisedAtMs: nil, handRaisedPosition: nil)
+        })
+        transport.sendRoster([peer("two", .interrupted), peer("one", nil)])
+        try await waitForMediaState { model.context.viewState.interruptionNotice?.message == LetroL10n.onHold }
+        #expect(transport.participantReads == initialReads)
+        
+        transport.sendRoster([peer("two", .interrupted), peer("one", .resuming)])
+        try await waitForMediaState { model.context.viewState.tiles.map(\.peerInterruptionLabel) == [LetroL10n.onHold, LetroL10n.captureResuming] }
+        #expect(model.context.viewState.interruptionNotice?.message == LetroL10n.captureResuming)
+        #expect(transport.participantReads == initialReads + 1)
+        transport.sendRoster([peer("one", .resuming), peer("two", .interrupted)])
+        try await waitForMediaState { model.context.viewState.tiles.first?.memberID == "one" }
+        #expect(model.context.viewState.interruptionNotice?.message == LetroL10n.captureResuming)
+        transport.sendRoster([peer("two", .interrupted), peer("one", .unavailable)])
+        try await waitForMediaState { model.context.viewState.tiles.last?.peerInterruptionLabel == LetroL10n.mediaInterrupted }
+        #expect(model.context.viewState.interruptionNotice?.message == LetroL10n.mediaInterrupted)
+        #expect(transport.participantReads == initialReads + 1)
+        
+        transport.sendRoster([peer("two", .interrupted), peer("one", .normal)])
+        try await waitForMediaState { model.context.viewState.interruptionNotice?.message == LetroL10n.onHold }
+        #expect(transport.participantReads == initialReads + 1)
+        await fixture.call.disconnect()
+    }
+    
+    @Test
     func noBannerForOurOwnTileOrWhileTheCallIsConnecting() async throws {
         let fixture = Fixture()
         let local = MatrixRTCTile(peer("me", .interrupted), localMemberID: "me")

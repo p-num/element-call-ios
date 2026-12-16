@@ -315,9 +315,8 @@ public final class MatrixRTCMediaSession {
         apply(mediaSession.interruptions())
     }
     
-    /// The transport's roster, read once: it is the whole call every time, which is the cost the tile
-    /// roster's detail window exists to avoid, so it is never pumped or re-read per event. What it
-    /// seeds is our own row, for the tile we draw before the core publishes our local state.
+    /// Seed our own tile before the core publishes local state. The full roster is expensive,
+    /// so only a tie between interrupted peers needs another read for membership order.
     private func seedParticipants() {
         participants = mediaSession.participants().map(MatrixRTCParticipant.init)
         MatrixRTCLog.info("Media roster \(participants.count): \(participants.map { "\($0.memberID)\($0.isLocal ? " (self)" : "")" })")
@@ -1168,7 +1167,7 @@ public final class MatrixRTCMediaSession {
     
     private func apply(_ roster: FfiTileRoster) {
         guard !hasEnded else { return }
-        let mapped = MatrixRTCTileRoster(roster, localMemberID: localMemberID)
+        let mapped = MatrixRTCTileRoster(roster, localMemberID: localMemberID, previous: tiles, participants: mediaSession.participants)
         // Bail before assigning, for the reason `refreshParticipants` gives: every tile view reads
         // this, and per-tile state publishes immediately rather than waiting out the model's
         // reorder window, so an unconditional write would rebuild the stage on every flicker.

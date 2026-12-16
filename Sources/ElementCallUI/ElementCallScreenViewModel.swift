@@ -477,6 +477,7 @@ public final class ElementCallScreenViewModel {
         state.isHandRaised = controller.isHandRaised
         state.isSignallingReachable = controller.signalling.isReachable
         state.isOwnMediaReconnecting = (controller.call?.interruptions.ownMedia ?? .connected) != .connected
+        state.interruptionNoticeMemberID = controller.call?.tiles.interruptionNoticeMemberID
         // Above the guard as well: the server entry is the one that exists before media does.
         state.interruptions = controller.interruptions
         state.updateCaptureInterruption(microphone: controller.call?.microphoneRecovery ?? .ready,

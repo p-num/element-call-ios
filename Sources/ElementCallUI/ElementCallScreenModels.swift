@@ -139,6 +139,7 @@ public nonisolated struct ElementCallScreenViewState: Equatable, Sendable {
     public var memberCount = 0
     /// Ourselves first, then the model's ranking untouched. See ``ElementCallScreenViewModel``.
     public var tiles: [ElementCallTile] = []
+    var interruptionNoticeMemberID: String?
     public var isMicrophoneMuted = false
     public var isCameraEnabled = false
     public var isFrontCamera = true

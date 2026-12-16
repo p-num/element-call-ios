@@ -21,6 +21,9 @@ extension ElementCallScreenViewState {
     var interruptionNotice: ElementCallInterruptionNotice? {
         guard connection == .connected, !isOwnMediaReconnecting else { return nil }
         for tile in tiles where !tile.isLocal && !tile.isScreenShare {
+            if let interruptionNoticeMemberID, tile.memberID != interruptionNoticeMemberID {
+                continue
+            }
             guard let status = tile.peerInterruptionLabel else { continue }
             // A tile without a profile displays its Matrix ID. Announce only a real name.
             let name = tile.displayName.split(whereSeparator: \.isWhitespace).joined(separator: " ")
