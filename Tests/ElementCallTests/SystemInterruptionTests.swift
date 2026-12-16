@@ -75,13 +75,14 @@ struct SystemInterruptionTests {
             model.context.viewState.tiles.map(\.peerInterruptionLabel)
         }
         try await waitForMediaState { labels() == [LetroL10n.onHold, nil, nil] }
-        #expect(model.context.viewState.interruptionNotice?.message == LetroL10n.onHold)
+        #expect(model.context.viewState.interruptionNotice?.name == "@peer:example.org")
+        #expect(model.context.viewState.interruptionNotice?.status == LetroL10n.onHold)
         transport.sendRoster([peer("two", nil), peer("one", .resuming)])
         try await waitForMediaState { labels() == [nil, LetroL10n.captureResuming] }
-        #expect(model.context.viewState.interruptionNotice?.message == LetroL10n.captureResuming)
+        #expect(model.context.viewState.interruptionNotice?.status == LetroL10n.captureResuming)
         transport.sendRoster([peer("one", .unavailable)])
         try await waitForMediaState { labels() == [LetroL10n.mediaInterrupted] }
-        #expect(model.context.viewState.interruptionNotice?.message == LetroL10n.mediaInterrupted)
+        #expect(model.context.viewState.interruptionNotice?.status == LetroL10n.mediaInterrupted)
         transport.sendRoster([peer("one", .normal)])
         try await waitForMediaState { labels() == [nil] }
         #expect(model.context.viewState.interruptionNotice == nil)
@@ -114,23 +115,23 @@ struct SystemInterruptionTests {
                            connection: .connected, unableToDecrypt: nil, streams: [], handRaisedAtMs: nil, handRaisedPosition: nil)
         })
         transport.sendRoster([peer("two", .interrupted), peer("one", nil)])
-        try await waitForMediaState { model.context.viewState.interruptionNotice?.message == LetroL10n.onHold }
+        try await waitForMediaState { model.context.viewState.interruptionNotice?.status == LetroL10n.onHold }
         #expect(transport.participantReads == initialReads)
         
         transport.sendRoster([peer("two", .interrupted), peer("one", .resuming)])
         try await waitForMediaState { model.context.viewState.tiles.map(\.peerInterruptionLabel) == [LetroL10n.onHold, LetroL10n.captureResuming] }
-        #expect(model.context.viewState.interruptionNotice?.message == LetroL10n.captureResuming)
+        #expect(model.context.viewState.interruptionNotice?.status == LetroL10n.captureResuming)
         #expect(transport.participantReads == initialReads + 1)
         transport.sendRoster([peer("one", .resuming), peer("two", .interrupted)])
         try await waitForMediaState { model.context.viewState.tiles.first?.memberID == "one" }
-        #expect(model.context.viewState.interruptionNotice?.message == LetroL10n.captureResuming)
+        #expect(model.context.viewState.interruptionNotice?.status == LetroL10n.captureResuming)
         transport.sendRoster([peer("two", .interrupted), peer("one", .unavailable)])
         try await waitForMediaState { model.context.viewState.tiles.last?.peerInterruptionLabel == LetroL10n.mediaInterrupted }
-        #expect(model.context.viewState.interruptionNotice?.message == LetroL10n.mediaInterrupted)
+        #expect(model.context.viewState.interruptionNotice?.status == LetroL10n.mediaInterrupted)
         #expect(transport.participantReads == initialReads + 1)
         
         transport.sendRoster([peer("two", .interrupted), peer("one", .normal)])
-        try await waitForMediaState { model.context.viewState.interruptionNotice?.message == LetroL10n.onHold }
+        try await waitForMediaState { model.context.viewState.interruptionNotice?.status == LetroL10n.onHold }
         #expect(transport.participantReads == initialReads + 1)
         await fixture.call.disconnect()
     }

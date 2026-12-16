@@ -149,15 +149,67 @@ struct InterruptionNoticeTests {
         #expect(state.interruptionNotice == nil)
     }
     
+    private func secondDevice(userID: String, name: String) -> ElementCallTile {
+        ElementCallTile(id: MatrixRTCTileID(memberID: "\(userID):second"),
+                        userID: userID,
+                        displayName: name,
+                        avatarURL: nil,
+                        isLocal: false,
+                        isMicrophoneMuted: false,
+                        hasVideo: false,
+                        isSpeaking: false,
+                        handPosition: nil,
+                        isHero: false,
+                        stats: nil)
+    }
+    
     @Test
-    func missingProfileOrWhitespaceShowsOnlyTheStatus() {
+    func missingProfileFallsBackToUserIDThenStatus() {
         var bob = Fixtures.bob
         bob.peerInterruption = .interrupted
-        for name in [bob.userID, "", "  \n\t"] {
+        for name in [bob.userID, "", "  \n\t", "\u{200B}\u{202E}"] {
             bob.displayName = name
             let state = Fixtures.connected(tiles: [Fixtures.alice, bob], isDirect: true)
-            #expect(state.interruptionNotice?.message == LetroL10n.onHold)
+            #expect(state.interruptionNotice?.name == bob.userID)
+            #expect(state.interruptionNotice?.status == LetroL10n.onHold)
         }
+        
+        var unnamed = secondDevice(userID: "", name: " ")
+        unnamed.peerInterruption = .interrupted
+        let state = Fixtures.connected(tiles: [Fixtures.alice, unnamed])
+        #expect(state.interruptionNotice?.message == LetroL10n.onHold)
+    }
+    
+    @Test
+    func duplicateNamesAreQualifiedOnlyForDistinctRemotePeople() {
+        var bob = Fixtures.bob
+        bob.peerInterruption = .interrupted
+        var own = Fixtures.alice
+        own.displayName = "Bob"
+        var share = Fixtures.share("Carol")
+        share.displayName = "Bob"
+        let otherDevice = secondDevice(userID: bob.userID, name: "Bob")
+        let ownDevice = secondDevice(userID: own.userID, name: "Bob")
+        var state = Fixtures.connected(tiles: [own, ownDevice, share, otherDevice, bob])
+        #expect(state.interruptionNotice?.name == "Bob")
+        
+        var carol = Fixtures.carol
+        carol.displayName = "  Bo\u{200B}b \n"
+        state.tiles.append(carol)
+        #expect(state.interruptionNotice?.name == "Bob (\(bob.userID))")
+        state.tiles.removeLast()
+        #expect(state.interruptionNotice?.name == "Bob")
+    }
+    
+    @Test
+    func profileNamesPreservePersianAndJoinersWithoutDirectionOverrides() {
+        var bob = Fixtures.bob
+        bob.peerInterruption = .interrupted
+        bob.displayName = " \u{202E}سارا\u{202C}\t  می\u{200C}روم\n👩‍💻 "
+        var state = Fixtures.connected(tiles: [bob])
+        #expect(state.interruptionNotice?.name == "سارا می\u{200C}روم 👩‍💻")
+        state.tiles[0].displayName = "  123456  "
+        #expect(state.interruptionNotice?.name == "123456")
     }
     
     @Test
