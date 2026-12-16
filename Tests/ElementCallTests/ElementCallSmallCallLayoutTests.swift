@@ -271,16 +271,37 @@ struct ElementCallSmallCallLayoutTests {
     // MARK: - Our floating tile (R10, R17, R19, R21, R28)
     
     @Test
-    func theFloatingTileTakesTheShapeOfThePicture() {
+    func theFloatingTileOnlyTurnsWideOnALandscapeStage() {
         #expect(Layout.floatingSize(hasVideo: false, videoAspect: 16.0 / 9.0, isLandscape: false) == Layout.floatingAvatarSize)
         #expect(Layout.floatingSize(hasVideo: true, videoAspect: 9.0 / 16.0, isLandscape: true) == Layout.floatingPortraitSize)
-        #expect(Layout.floatingSize(hasVideo: true, videoAspect: 4.0 / 3.0, isLandscape: false) == Layout.floatingLandscapeSize)
+        #expect(Layout.floatingSize(hasVideo: true, videoAspect: 4.0 / 3.0, isLandscape: false) == Layout.floatingPortraitSize)
+        #expect(Layout.floatingSize(hasVideo: true, videoAspect: 4.0 / 3.0, isLandscape: true) == Layout.floatingLandscapeSize)
         // Before the first frame, the stage's orientation.
         #expect(Layout.floatingSize(hasVideo: true, videoAspect: nil, isLandscape: false) == Layout.floatingPortraitSize)
         #expect(Layout.floatingSize(hasVideo: true, videoAspect: nil, isLandscape: true) == Layout.floatingLandscapeSize)
         // A portrait shape and its landscape turn, and a square: whatever the sizes are tuned to.
         #expect(Layout.floatingPortraitSize.width == Layout.floatingLandscapeSize.height)
         #expect(Layout.floatingAvatarSize.width == Layout.floatingAvatarSize.height)
+    }
+    
+    @Test
+    func wideFramesKeepThePortraitInsetInPlaceAcrossCameraFlipsAndSwaps() throws {
+        let peer = Fixtures.tile("Bob", hasVideo: true)
+        // A portrait window can have a wider content area once the top bar is subtracted.
+        let compact = ElementCallStageLayout.Metrics(area: CGSize(width: 400, height: 370), bottomInset: 0, controlsClearance: 84, topBleed: 80)
+        for metrics in [Self.iPhone17, Self.iPhoneSE, compact] {
+            var input = ElementCallStageLayout.Input(tiles: [me, peer], metrics: metrics,
+                                                     floatingPosition: .init(x: 0.38, y: 0.62), floatingInsets: Self.chromeShown)
+            let initial = try frame(of: me, in: ElementCallStageLayout.compute(input))
+            #expect(initial.size == Layout.floatingPortraitSize)
+            for aspect: CGFloat in [4.0 / 3.0, 3.0 / 4.0, 16.0 / 9.0] {
+                input.ownVideoAspect = aspect
+                #expect(try frame(of: me, in: ElementCallStageLayout.compute(input)) == initial)
+                input.swappedPeerID = peer.id
+                #expect(try frame(of: peer, in: ElementCallStageLayout.compute(input)) == initial)
+                input.swappedPeerID = nil
+            }
+        }
     }
     
     /// R19: bottom right over a shown bar ends 16 pt inside the cards' trailing edge and 16 pt above
