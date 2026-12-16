@@ -213,7 +213,7 @@ struct InterruptionNoticeTests {
     }
     
     @Test
-    func reconnectAndTeardownHideTheNoticeEvenBeforeTileCleanup() {
+    func reconnectAndTeardownHideTheNoticeEvenBeforeTileCleanup() throws {
         var bob = Fixtures.bob
         bob.peerInterruption = .resuming
         bob.displayName = "  رضا\n  100% "
@@ -221,7 +221,11 @@ struct InterruptionNoticeTests {
         state.isOwnMediaReconnecting = true
         #expect(state.interruptionNotice == nil)
         state.isOwnMediaReconnecting = false
-        #expect(state.interruptionNotice?.message == "\u{2068}رضا 100%\u{2069}: Resuming call…")
+        let message = try #require(state.interruptionNotice?.message)
+        #expect(message.contains("\u{2068}رضا 100%\u{2069}"))
+        // Foundation can add another pair of isolates around each substitution.
+        let visible = message.filter { $0 != "\u{2068}" && $0 != "\u{2069}" }
+        #expect(visible == "رضا 100%: Resuming call…")
         state.connection = .ended(.left)
         #expect(state.interruptionNotice == nil)
     }
