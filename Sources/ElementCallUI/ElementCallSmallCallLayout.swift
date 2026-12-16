@@ -131,7 +131,9 @@ enum ElementCallSmallCallLayout {
         
         if isFloating, isOwnTileShown, let own, let floating {
             // Keep the same box when the peer has a different aspect or no camera.
-            let size = floatingSize(hasVideo: own.hasVideo, videoAspect: input.ownVideoAspect, isLandscape: metrics.isLandscape)
+            // The space below the header can be wider than tall even in a portrait window.
+            let stage = fullBleedFrame(metrics)
+            let size = floatingSize(hasVideo: own.hasVideo, videoAspect: input.ownVideoAspect, isLandscape: stage.width > stage.height)
             let frame = floatingFrame(position: input.floatingPosition, size: size, metrics: metrics, insets: input.floatingInsets)
             place(floating, frame, .floating, zIndex: floatingZIndex)
         }
@@ -225,13 +227,13 @@ enum ElementCallSmallCallLayout {
         hasVideo || (isAlone && !isDirect)
     }
     
-    /// R10, R17, R28: a square avatar with the camera off, otherwise the shape of the picture.
-    /// Before the first frame the stage's own orientation stands in for it, since our capture is
-    /// upright in the interface orientation.
+    /// Keep the tile tall in portrait even when the camera sends a wide picture. In landscape
+    /// it starts wide and follows the picture once the first frame arrives.
     static func floatingSize(hasVideo: Bool, videoAspect: CGFloat?, isLandscape: Bool) -> CGSize {
         guard hasVideo else { return floatingAvatarSize }
-        let isLandscapePicture = videoAspect.map { $0 > 1 } ?? isLandscape
-        return isLandscapePicture ? floatingLandscapeSize : floatingPortraitSize
+        guard isLandscape else { return floatingPortraitSize }
+        guard let videoAspect else { return floatingLandscapeSize }
+        return videoAspect > 1 ? floatingLandscapeSize : floatingPortraitSize
     }
     
     static func floatingBounds(metrics: ElementCallStageLayout.Metrics, insets: FloatingInsets) -> CGRect {

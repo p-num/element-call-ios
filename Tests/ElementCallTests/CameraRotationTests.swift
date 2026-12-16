@@ -6,6 +6,7 @@
 //
 
 @testable import ElementCallKit
+import simd
 import Testing
 import UIKit
 
@@ -40,6 +41,31 @@ nonisolated struct CameraRotationTests {
     func cameraMountingWinsOverTheInterface(angle: Double, orientation: UIInterfaceOrientation, front: Bool, expected: MatrixRTCVideoRotation) {
         let camera = CameraRotation(isFrontFacing: front, coordinatorAngle: angle)
         #expect(MatrixRTCVideoRotation(camera.tag(for: orientation)) == expected)
+    }
+    
+    /// Track an off-centre mark near the top left of the scene through the renderer's transform.
+    @Test(arguments: [
+        (0.0, SIMD4<Float>(-0.25, 0.5, 0, 1)),
+        (90.0, SIMD4<Float>(-0.5, -0.25, 0, 1)),
+        (180.0, SIMD4<Float>(0.25, -0.5, 0, 1)),
+        (270.0, SIMD4<Float>(0.5, 0.25, 0, 1))
+    ])
+    func frontPreviewMirrorsHorizontallyAfterTurningUpright(angle: Double, sensorMark: SIMD4<Float>) {
+        let camera = CameraRotation(isFrontFacing: true, coordinatorAngle: angle)
+        let sideways = angle == 90 || angle == 270
+        func mark(mirrored: Bool) -> SIMD4<Float> {
+            VideoPresentation.fill.transform(frameWidth: sideways ? 960 : 720,
+                                             frameHeight: sideways ? 720 : 960,
+                                             rotation: MatrixRTCVideoRotation(camera.tag(for: .portrait)),
+                                             isMirrored: mirrored,
+                                             drawableSize: CGSize(width: 720, height: 960)) * sensorMark
+        }
+        let remote = mark(mirrored: false)
+        let preview = mark(mirrored: camera.isFrontFacing)
+        #expect(abs(remote.x + 0.25) < 0.001)
+        #expect(abs(remote.y - 0.5) < 0.001)
+        #expect(preview.x == -remote.x)
+        #expect(preview.y == remote.y)
     }
     
     @Test

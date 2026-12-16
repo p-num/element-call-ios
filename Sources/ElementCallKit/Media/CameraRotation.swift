@@ -8,13 +8,24 @@
 import MatrixRtc
 import UIKit
 
+/// Clockwise correction for sensor-native frames. Cameras on one device can have different mountings.
 nonisolated struct CameraRotation {
     let isFrontFacing: Bool
     var coordinatorAngle: CGFloat?
     
     func tag(for orientation: UIInterfaceOrientation) -> FfiVideoRotation {
+        if let angle = coordinatorAngle, angle.isFinite {
+            switch angle.rounded().truncatingRemainder(dividingBy: 360) {
+            case 0: return .deg0
+            case 90, -270: return .deg90
+            case 180, -180: return .deg180
+            case 270, -90: return .deg270
+            default: break
+            }
+        }
+        
         // Interface landscapeLeft is the device turned to landscapeRight.
-        switch orientation {
+        return switch orientation {
         case .portrait: .deg90
         case .portraitUpsideDown: .deg270
         case .landscapeLeft: isFrontFacing ? .deg0 : .deg180
