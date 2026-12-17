@@ -180,6 +180,8 @@ public nonisolated struct ElementCallScreenViewState: Equatable, Sendable {
     public var isOwnMediaReconnecting = false
     /// Device capture can be interrupted while RTC transport is healthy.
     var isSystemInterrupted = false
+    /// Whether the host's CallKit session holds this call so an in-app Resume control can unhold it.
+    var canResumeHeldCall = false
     var captureInterruption: String?
     /// What the service interruptions list shows, at most one entry per kind; empty when nothing is
     /// interrupted, which is when the indicator goes (034 R35).
@@ -433,6 +435,8 @@ public nonisolated enum ElementCallScreenViewAction: Sendable {
     case minimize
     case hangUp
     case dismiss
+    /// Requests that CallKit take a locally held call off hold.
+    case resumeHeldCall
     /// The app's page in the system Settings, for a refused microphone or camera (042 R7, R11).
     case openSettings
 }

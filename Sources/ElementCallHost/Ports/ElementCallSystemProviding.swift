@@ -63,6 +63,8 @@ public protocol ElementCallSystemProvidingProtocol: AnyObject {
     func retireReplacedCall(roomID: String)
     /// Mirrors our mute state into the system call UI.
     func setMicrophoneEnabled(_ enabled: Bool, roomID: String)
+    /// Requests that the system take a held call off hold (e.g. from an in-app Resume button).
+    func resumeCall(roomID: String)
     
     var events: AnyPublisher<ElementCallSystemEvent, Never> { get }
 }
@@ -70,4 +72,5 @@ public protocol ElementCallSystemProvidingProtocol: AnyObject {
 public extension ElementCallSystemProvidingProtocol {
     func retireReplacedCall(roomID: String) { }
     func reportDisconnected(roomID: String) { }
+    func resumeCall(roomID: String) { }
 }
