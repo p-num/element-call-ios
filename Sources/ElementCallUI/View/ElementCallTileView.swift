@@ -29,7 +29,7 @@ enum ElementCallTileAppearance {
     /// would allow a zoom and be read by the screen as a tile gone full screen, taking the top bar
     /// and the control bar with it.
     case fullBleed
-    /// Our own tile floating over a small call (019 R2): a smaller card.
+    /// The smaller card over the call, showing either participant after a swap.
     case floating
 }
 
@@ -63,12 +63,12 @@ struct ElementCallTileView: View, Equatable {
     /// Whether a double tap, or VoiceOver's action, may take this tile full screen. Not our own
     /// floating tile (019 R14).
     var allowsFullscreen = true
+    var allowsSwap = false
     /// The device has a camera on each side, so the flip button does something (019 R24).
     var canSwitchCamera = true
     /// Which camera our own tile shows, spoken as the flip button's value.
     var isFrontCamera = true
-    /// The corner our own tile floats in, or nil when it is not floating. Spoken in its label, and
-    /// the corners it is not in are offered as actions (019 R25, R26).
+    /// Only an exact corner is spoken. A free position offers all four move actions.
     var floatingCorner: ElementCallOwnTileCorner?
     /// A screen reader asked to move our floating tile: a drag does not exist for VoiceOver (R25).
     var onMoveToCorner: (ElementCallOwnTileCorner) -> Void = { _ in }
@@ -79,8 +79,8 @@ struct ElementCallTileView: View, Equatable {
     /// of `onAction` rather than after it because that one is the trailing closure at every call
     /// site: a closure declared after it silently becomes the one a trailing closure binds to.
     var onToggleFullscreen: () -> Void = { }
-    /// Single tap: raises and lowers the chrome, the full-screen one or the stage's.
-    var onToggleChrome: () -> Void = { }
+    /// A floating tile swaps the pictures. Other tiles toggle the chrome.
+    var onSingleTap: () -> Void = { }
     let onAction: (ElementCallScreenViewAction) -> Void
     
     /// Committed by the end of a gesture; the in-flight part is separate so a cancelled pinch
@@ -110,6 +110,7 @@ struct ElementCallTileView: View, Equatable {
             && lhs.isVideoSuspended == rhs.isVideoSuspended
             && lhs.contentFit == rhs.contentFit
             && lhs.allowsFullscreen == rhs.allowsFullscreen
+            && lhs.allowsSwap == rhs.allowsSwap
             && lhs.canSwitchCamera == rhs.canSwitchCamera
             && lhs.isFrontCamera == rhs.isFrontCamera
             && lhs.floatingCorner == rhs.floatingCorner
@@ -141,6 +142,17 @@ struct ElementCallTileView: View, Equatable {
         isSpotlight || appearance == .fullscreen || appearance == .fullBleed
     }
     
+    private var showsPeerStatusBelowHand: Bool {
+        appearance == .floating && tile.hasHandRaised && tile.peerInterruption != nil
+    }
+    
+    private func peerBadgeOffset(height: CGFloat) -> CGFloat {
+        guard isLarge, height > Self.largeAvatarDiameter * 2 else { return 0 }
+        // Leave the space below the avatar to the decryption indicator when both are visible.
+        let distance = Self.largeAvatarDiameter / 2 + 24
+        return appearance == .fullBleed && tile.isMediaInterrupted ? -distance : distance
+    }
+    
     var body: some View {
         ZStack {
             // The gestures belong to the picture, and the chrome is layered over it rather than
@@ -155,6 +167,51 @@ struct ElementCallTileView: View, Equatable {
             case .fullscreen:
                 // Drawn by the screen instead, where the controls' clearance is known.
                 EmptyView()
+            }
+            
+            if let message = tile.peerInterruptionLabel {
+                GeometryReader { geometry in
+                    // A raised hand owns the leading corner. A narrow floating tile has
+                    // space below the initial instead of beside the hand.
+                    let atTop = !isLarge || geometry.size.height <= Self.largeAvatarDiameter * 2
+                    let besideHand = atTop && tile.handPosition != nil && !isHandInNamePill
+                    let atBottom = showsPeerStatusBelowHand
+                    let shortTile = appearance == .floating && geometry.size.height <= 110
+                    let iconName = switch tile.peerInterruption {
+                    case .interrupted: "pause.circle.fill"
+                    case .resuming: "arrow.clockwise.circle.fill"
+                    case .unavailable: "exclamationmark.triangle.fill"
+                    case nil: "pause.circle.fill"
+                    }
+                    let accent: Color = tile.peerInterruption == .unavailable
+                        ? Color(red: 0.94, green: 0.27, blue: 0.27)
+                        : Color(red: 0.96, green: 0.62, blue: 0.04)
+                    HStack(spacing: shortTile ? 4 : 6) {
+                        Image(systemName: iconName)
+                            .font(shortTile ? .caption2.weight(.semibold) : .subheadline.weight(.semibold))
+                            .foregroundStyle(accent)
+                            .accessibilityHidden(true)
+                        Text(message)
+                            .font(shortTile ? .caption2.weight(.semibold) : style.theme.bodySMSemibold)
+                            .foregroundStyle(.white)
+                            .multilineTextAlignment(.center)
+                            .lineLimit(2)
+                            .minimumScaleFactor(0.7)
+                            .accessibilityIdentifier(ElementCallAccessibilityIdentifiers.peerInterruption)
+                    }
+                    .padding(.horizontal, shortTile ? 7 : 11)
+                    .padding(.vertical, shortTile ? 4 : 6)
+                    .background(Color(red: 0.08, green: 0.09, blue: 0.12).opacity(0.92), in: Capsule())
+                    .overlay {
+                        Capsule().strokeBorder(accent, lineWidth: 1.25)
+                    }
+                    .shadow(color: .black.opacity(0.35), radius: 6, y: 2)
+                    .padding(4)
+                    .padding(.leading, besideHand && !atBottom ? 60 : 0)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: atBottom ? .bottom : atTop ? .top : .center)
+                    .offset(y: peerBadgeOffset(height: geometry.size.height))
+                }
+                .allowsHitTesting(false)
             }
             
             if let stats = tile.stats {
@@ -186,7 +243,10 @@ struct ElementCallTileView: View, Equatable {
             if allowsFullscreen {
                 Button(L10n.a11yEnterFullscreen) { onToggleFullscreen() }
             }
-            if let floatingCorner {
+            if appearance == .floating {
+                if allowsSwap {
+                    Button(LetroL10n.a11ySwapTiles) { onSingleTap() }
+                }
                 ForEach(Self.cornersToMoveTo(from: floatingCorner), id: \.self) { corner in
                     Button(Self.moveLabel(to: corner)) { onMoveToCorner(corner) }
                 }
@@ -208,8 +268,7 @@ struct ElementCallTileView: View, Equatable {
         ([name, hasVideo ? L10n.a11yCameraOn : L10n.a11yCameraOff] + (corner.map { [spokenName(of: $0)] } ?? [])).joined(separator: ", ")
     }
     
-    /// The other three corners, in reading order (019 R25).
-    static func cornersToMoveTo(from corner: ElementCallOwnTileCorner) -> [ElementCallOwnTileCorner] {
+    static func cornersToMoveTo(from corner: ElementCallOwnTileCorner?) -> [ElementCallOwnTileCorner] {
         ElementCallOwnTileCorner.allCases.filter { $0 != corner }
     }
     
@@ -293,7 +352,7 @@ struct ElementCallTileView: View, Equatable {
         // Simultaneous rather than exclusive: an exclusive single tap waits out the system's
         // double-tap window, which reads as a tap that did nothing. The screen waits a shorter
         // window of its own instead, and a second tap inside it cancels the toggle (017 R16).
-        .simultaneousGesture(TapGesture(count: 1).onEnded { onToggleChrome() })
+        .simultaneousGesture(TapGesture(count: 1).onEnded { onSingleTap() })
         // Masked off rather than branched away: an `if` around a modifier changes the view's
         // identity, which would tear down and rebuild the video view, i.e. detach and reattach the
         // stream, every time you entered or left full screen.
@@ -395,11 +454,14 @@ struct ElementCallTileView: View, Equatable {
                 if let position = tile.handPosition, !tile.isScreenShare, !isHandInNamePill {
                     ElementCallRaisedHandBadge(position: position)
                 }
-                Spacer()
+                Spacer(minLength: showsPeerStatusBelowHand ? 0 : nil)
+                if showsPeerStatusBelowHand, isNameHidden, tile.isMediaInterrupted {
+                    badge { mediaIndicator }
+                }
             }
             Spacer()
             HStack(alignment: .bottom, spacing: 4) {
-                if isNameHidden, tile.isMediaInterrupted, appearance != .fullBleed {
+                if isNameHidden, tile.isMediaInterrupted, appearance != .fullBleed, !showsPeerStatusBelowHand {
                     // Our floating tile, and every other tile drawn without a name, carry the
                     // indicator on its own where the name tag would be (034 R23).
                     badge { mediaIndicator }
@@ -441,12 +503,13 @@ struct ElementCallTileView: View, Equatable {
                         .accessibilityIdentifier(ElementCallAccessibilityIdentifiers.heroIndicator)
                 }
                 Spacer()
-                if tile.isLocal, tile.hasVideo, canSwitchCamera {
-                    switchCameraButton
+                if tile.isLocal, tile.hasVideo, canSwitchCamera, appearance != .fullBleed {
+                    ElementCallCameraSwitchButton(isFrontCamera: isFrontCamera) { onAction(.switchCamera) }
                 }
             }
         }
-        .padding(8)
+        .padding(.horizontal, showsPeerStatusBelowHand ? 4 : 8)
+        .padding(.vertical, 8)
     }
     
     /// The spotlight carries a raised hand in its name pill, in the microphone's place, rather than
@@ -459,20 +522,6 @@ struct ElementCallTileView: View, Equatable {
     
     private var mediaIndicator: some View {
         ElementCallMediaIndicator(state: tile.mediaState)
-    }
-    
-    private var switchCameraButton: some View {
-        Button { onAction(.switchCamera) } label: {
-            style.icons.icon(.switchCamera, size: .small, relativeTo: .bodySM)
-                .foregroundStyle(style.theme.iconPrimary)
-                .padding(6)
-                // Interactive, and it has to be: see `ElementCallGlass`.
-                .elementCallGlass(in: Circle(), fallback: style.theme.bgSubtleSecondary, isInteractive: true)
-        }
-        .accessibilityLabel(L10n.a11ySwitchCamera)
-        // Which camera is in use, so a VoiceOver user hears what the button changed, and a UI test
-        // can tell a tap that reached it from one that did not (019 R22).
-        .accessibilityValue(isFrontCamera ? L10n.a11yFrontCamera : L10n.a11yBackCamera)
     }
     
     /// Where the picture sits between filled (0) and fitted (1).
@@ -749,6 +798,14 @@ struct ElementCallTileView_Previews: PreviewProvider, TestablePreview {
             .environment(\.colorScheme, .dark)
     }
     
+    private static func peer(_ interruption: MatrixRTCPeerInterruption, handPosition: Int? = nil, mediaState: ElementCallTileMediaState = .live) -> ElementCallTile {
+        var tile = Fixtures.bob
+        tile.handPosition = handPosition
+        tile.mediaState = mediaState
+        tile.peerInterruption = interruption
+        return tile
+    }
+    
     static var previews: some View {
         tileView(Fixtures.carol)
             .previewDisplayName("Speaking")
@@ -785,6 +842,19 @@ struct ElementCallTileView_Previews: PreviewProvider, TestablePreview {
         // Bare on purpose: its chrome is ``ElementCallFullscreenChrome``, drawn by the screen.
         tileView(Fixtures.carol, appearance: .fullscreen)
             .previewDisplayName("Full screen")
+        tileView(peer(.interrupted), appearance: .fullBleed, isNameHidden: true, size: CGSize(width: 375, height: 667))
+            .previewDisplayName("Peer on hold")
+        tileView(peer(.resuming))
+            .previewDisplayName("Peer resuming")
+        tileView(peer(.unavailable), appearance: .floating, isNameHidden: true, size: CGSize(width: 100, height: 142))
+            .previewDisplayName("Peer media interrupted")
+        tileView(peer(.interrupted, handPosition: 12), size: CGSize(width: 180, height: 135))
+            .previewDisplayName("Held with hand raised")
+        tileView(peer(.interrupted), appearance: .fullBleed, isNameHidden: true, size: CGSize(width: 640, height: 360))
+            .previewDisplayName("Held in landscape")
+        tileView(peer(.unavailable, handPosition: 12, mediaState: .keyInvalid),
+                 appearance: .floating, isNameHidden: true, size: CGSize(width: 100, height: 100))
+            .previewDisplayName("Floating hold with hand and key")
     }
 }
 

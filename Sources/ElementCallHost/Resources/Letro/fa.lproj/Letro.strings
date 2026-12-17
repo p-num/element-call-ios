@@ -1,0 +1,13 @@
+"element_call_video_calling" = "تماس تصویری · در حال تماس…";
+"element_call_video_ringing" = "تماس تصویری · در حال زنگ خوردن…";
+"element_call_voice_calling" = "تماس صوتی · در حال تماس…";
+"element_call_voice_ringing" = "تماس صوتی · در حال زنگ خوردن…";
+"element_call_a11y_ringing" = "تلفن %1$@ در حال زنگ خوردن است";
+"element_call_capture_resuming" = "در حال ازسرگیری تماس…";
+"element_call_microphone_interrupted" = "میکروفون قطع شده است";
+"element_call_camera_interrupted" = "دوربین قطع شده است";
+"element_call_capture_interrupted" = "میکروفون و دوربین قطع شده‌اند";
+"element_call_a11y_swap_tiles" = "جابه‌جایی تصویرها";
+"element_call_on_hold" = "تماس موقتاً در حالت انتظار است";
+"element_call_media_interrupted" = "صدا یا تصویر قطع شده است";
+"element_call_peer_interruption" = "%1$@: %2$@";

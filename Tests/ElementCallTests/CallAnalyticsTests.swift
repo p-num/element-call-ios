@@ -91,6 +91,23 @@ struct CallAnalyticsTests {
         fixture.expectNoIdentifiers()
     }
     
+    @Test
+    func receiptBeforeTheJoinOnlyAppliesToThisDirectStart() async throws {
+        let fixture = Fixture(isDirect: true)
+        let ring = MatrixRTCRingPhase.ringing(sentAt: Date(timeIntervalSince1970: 10), lifetime: .seconds(60))
+        let scripted = fixture.scriptJoin(status: .calling(callee: Self.callee, ring: ring, media: .connecting))
+        fixture.start(voiceCall)
+        fixture.controller.confirmRemoteRinging()
+        try await fixture.waitUntil { fixture.controller.connection == .calling(callee: Self.callee, ring: ring) }
+        scripted.report(.ended(.unanswered))
+        try await fixture.waitUntil { fixture.controller.connection == .ended(.unanswered) }
+        fixture.controller.reset()
+        _ = fixture.scriptJoin(status: .calling(callee: Self.callee, ring: ring, media: .connecting))
+        fixture.start(voiceCall)
+        try await fixture.waitUntil { fixture.controller.connection == .calling(callee: Self.callee, ring: .sending) }
+        fixture.controller.hangUp()
+    }
+    
     /// R9, R24: declined before our media is up.
     @Test
     func aDMDeclinedBeforeConnectedIsAbandonedWithItsReason() async throws {

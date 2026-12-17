@@ -52,6 +52,19 @@ final nonisolated class PCMRingBuffer: @unchecked Sendable {
         return samples.count - count
     }
     
+    /// A producer can mark where a new segment starts without changing the consumer's read index.
+    var writePosition: Int {
+        writeIndex.load(ordering: .acquiring)
+    }
+    
+    /// Consumer only. A mark already passed must never replay samples.
+    func discard(before position: Int) {
+        let read = readIndex.load(ordering: .relaxed)
+        if position > read {
+            readIndex.store(min(position, writePosition), ordering: .releasing)
+        }
+    }
+    
     /// Drops the oldest `count` samples so a slow consumer bounds latency rather than growing it.
     func dropOldest(_ count: Int) {
         let read = readIndex.load(ordering: .relaxed)

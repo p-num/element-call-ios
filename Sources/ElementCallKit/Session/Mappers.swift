@@ -301,20 +301,38 @@ nonisolated extension MatrixRTCTile {
                   handRaisedPosition: tile.handRaisedPosition.map(Int.init),
                   connection: .init(tile.connection),
                   unableToDecrypt: tile.unableToDecrypt.map(MatrixRTCUnableToDecrypt.init))
+        guard !isLocal, kind == .person, connection == .connected else { return }
+        peerInterruption = switch tile.interruption {
+        case .interrupted: .interrupted
+        case .resuming: .resuming
+        case .unavailable: .unavailable
+        case .normal, nil: nil
+        }
     }
 }
 
 nonisolated extension MatrixRTCTileRoster {
-    init(_ roster: FfiTileRoster, localMemberID: String) {
+    init(_ roster: FfiTileRoster, localMemberID: String, previous: Self, participants: () -> [FfiParticipant]) {
         // Keyed by identity on the way in, so nothing downstream is tempted to join by position.
         // The two lists are the same length only while the detail window is the default one.
         var detail = [MatrixRTCTileID: MatrixRTCTile](minimumCapacity: roster.detail.count)
+        var interrupted = Set<String>()
         for tile in roster.detail {
             let mapped = MatrixRTCTile(tile, localMemberID: localMemberID)
             detail[mapped.id] = mapped
+            if mapped.peerInterruption != nil {
+                interrupted.insert(mapped.memberID)
+            }
         }
         self.init(order: roster.order.map { MatrixRTCTileRef(id: .init($0.id), userID: $0.userId, isHero: $0.hero) },
                   detail: detail)
+        // Reading all participants crosses the FFI boundary. A change of tile rank or status
+        // cannot change membership order, so resolve a tie only when its members change.
+        guard interrupted.count > 1 else { return }
+        let previousInterrupted = Set(previous.detail.values.compactMap { $0.peerInterruption == nil ? nil : $0.memberID })
+        interruptionNoticeMemberID = interrupted == previousInterrupted
+            ? previous.interruptionNoticeMemberID
+            : participants().first { interrupted.contains($0.memberId) }?.memberId
     }
 }
 

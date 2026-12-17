@@ -297,6 +297,7 @@ public final nonisolated class MatrixRTCScriptedSession: MediaSessionProtocol, S
     
     /// A scenario states the order itself, so there is nothing to rank.
     public func setRankingThreshold(tiles: UInt32) { }
+    public func setInterruption(kind: FfiCallInterruption) { }
     
     public func setDetailWindow(offset: UInt32, len: UInt32, also: [FfiTileId]) {
         let record = DetailWindowRecord(time: clock.elapsed, offset: Int(offset), length: Int(len), also: also.map(MatrixRTCTileID.init))
@@ -387,7 +388,8 @@ public final nonisolated class MatrixRTCScriptedSession: MediaSessionProtocol, S
                     handRaisedAtMs: handPosition.map { UInt64($0) },
                     handRaisedPosition: handPosition.map { UInt32($0) },
                     connection: .connected,
-                    unableToDecrypt: nil)
+                    unableToDecrypt: nil,
+                    interruption: nil)
     }
     
     fileprivate static func localState(memberID: String, hasVideo: Bool, isMicrophoneMuted: Bool, handPosition: Int? = nil) -> FfiLocalState {
@@ -402,7 +404,8 @@ public final nonisolated class MatrixRTCScriptedSession: MediaSessionProtocol, S
                                         handRaisedAtMs: handPosition.map { UInt64($0) },
                                         handRaisedPosition: handPosition.map { UInt32($0) },
                                         connection: .connected,
-                                        unableToDecrypt: nil),
+                                        unableToDecrypt: nil,
+                                        interruption: nil),
                       isScreenSharing: false)
     }
 }

@@ -60,6 +60,7 @@ final class ElementCallPictureInPictureController: NSObject, AVPictureInPictureC
     private let contentViewController = AVPictureInPictureVideoCallViewController()
     private let videoView = SampleBufferVideoView()
     private let placeholderHost = UIHostingController(rootView: AnyView(EmptyView()))
+    private let videoStatusHost = UIHostingController(rootView: AnyView(EmptyView()))
     /// Builds the avatar shown when the member in the window has no video (nil = nobody to show).
     var placeholderProvider: ((String?) -> AnyView)?
     private var pictureInPictureController: AVPictureInPictureController?
@@ -79,7 +80,10 @@ final class ElementCallPictureInPictureController: NSObject, AVPictureInPictureC
         let container = UIView()
         container.backgroundColor = .black
         let placeholderView: UIView = placeholderHost.view
-        for subview in [videoView, placeholderView] {
+        let statusView: UIView = videoStatusHost.view
+        statusView.backgroundColor = .clear
+        statusView.isUserInteractionEnabled = false
+        for subview in [videoView, placeholderView, statusView] {
             subview.translatesAutoresizingMaskIntoConstraints = false
             container.addSubview(subview)
             NSLayoutConstraint.activate([
@@ -126,19 +130,11 @@ final class ElementCallPictureInPictureController: NSObject, AVPictureInPictureC
     /// another, and CallKit's island already covers that case.
     private func observeAutomaticStart() {
         automaticStartTask?.cancel()
-        automaticStartTask = Task { [weak self] in
-            while !Task.isCancelled {
-                guard let self else { return }
-                await withCheckedContinuation { continuation in
-                    withObservationTracking {
-                        let hasVideo = self.call?.hasVideo ?? false
-                        let audioQualifies = self.automaticStartIncludesAudioCalls && self.call != nil
-                        self.pictureInPictureController?.canStartPictureInPictureAutomaticallyFromInline = hasVideo || audioQualifies
-                    } onChange: {
-                        continuation.resume()
-                    }
-                }
-            }
+        automaticStartTask = observeCallChanges { [weak self] in
+            guard let self else { return }
+            let hasVideo = call?.hasVideo ?? false
+            let audioQualifies = automaticStartIncludesAudioCalls && call != nil
+            pictureInPictureController?.canStartPictureInPictureAutomaticallyFromInline = hasVideo || audioQualifies
         }
     }
     
@@ -309,17 +305,8 @@ final class ElementCallPictureInPictureController: NSObject, AVPictureInPictureC
     /// Follows the call's video state while the window is up, switching what it shows.
     private func observeVideoSource() {
         observationTask?.cancel()
-        observationTask = Task { [weak self] in
-            while !Task.isCancelled {
-                guard let self else { return }
-                await withCheckedContinuation { continuation in
-                    withObservationTracking {
-                        self.updateVideoSource()
-                    } onChange: {
-                        continuation.resume()
-                    }
-                }
-            }
+        observationTask = observeCallChanges { [weak self] in
+            self?.updateVideoSource()
         }
     }
     
@@ -333,8 +320,12 @@ final class ElementCallPictureInPictureController: NSObject, AVPictureInPictureC
             let shown = call.pictureInPicturePlaceholderMemberID(spotlight: spotlight?.tileID)
             placeholderHost.rootView = placeholderProvider?(shown) ?? AnyView(Color.black)
             placeholderHost.view.isHidden = false
+            videoStatusHost.view.isHidden = true
         } else {
             placeholderHost.view.isHidden = true
+            let overlay = ElementCallPictureInPictureVideoStatusOverlay(call: call, memberID: candidate?.memberID)
+            videoStatusHost.rootView = AnyView(overlay)
+            videoStatusHost.view.isHidden = false
         }
         guard candidate != attached else { return }
         detach()
@@ -360,5 +351,23 @@ final class ElementCallPictureInPictureController: NSObject, AVPictureInPictureC
         }
         self.attached = nil
         videoView.clear()
+    }
+}
+
+/// Cancellation must finish the wait even if the old call never produces another change.
+@MainActor
+func observeCallChanges(_ update: @escaping @MainActor () -> Void) -> Task<Void, Never> {
+    Task {
+        let (changes, signal) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        defer { signal.finish() }
+        signal.yield()
+        for await _ in changes {
+            guard !Task.isCancelled else { return }
+            withObservationTracking {
+                update()
+            } onChange: {
+                signal.yield()
+            }
+        }
     }
 }

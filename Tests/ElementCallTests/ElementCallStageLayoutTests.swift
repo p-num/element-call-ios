@@ -451,6 +451,100 @@ struct ElementCallStageLayoutTests {
     // MARK: - Full screen (R61–R63)
     
     @Test
+    func expandedShareTracksTheActiveThenHeldSpeakerAndKeepsTheShareAsSystemPiP() throws {
+        let share = Self.share("bob")
+        var talking = carol
+        talking.isSpeaking = true
+        let people = Self.members(20)
+        let tiles = [local, share, bob] + people + [talking]
+        var input = ElementCallStageLayout.Input(tiles: tiles,
+                                                 spotlightID: share.id,
+                                                 fullscreenID: share.id,
+                                                 scrollOffset: 480,
+                                                 metrics: landscape,
+                                                 speakerID: bob.id,
+                                                 floatingPosition: .init(x: 0.4, y: 0.6),
+                                                 floatingInsets: .init(top: 52, bottom: 84),
+                                                 isConnected: true)
+        let layout = ElementCallStageLayout.compute(input)
+        let main = try placement(share, in: layout)
+        let floating = try placement(talking, in: layout)
+        #expect(main.frame == layout.viewport)
+        #expect(layout.pictureInPictureTileID == share.id)
+        #expect(layout.readingOrder == [share.id, carol.id])
+        #expect(floating.appearance == .floating)
+        #expect(floating.zIndex > main.zIndex)
+        #expect(floating.visibility == .live)
+        #expect(layout.hiddenTileIDs == Set(tiles.map(\.id)).subtracting([share.id, carol.id]))
+        #expect(layout.detailWindow.also.contains(share.id))
+        #expect(layout.detailWindow.also.contains(carol.id))
+        #expect(layout.detailWindow.also.count == ElementCallStageLayout.speakerDetailLimit + 2)
+        #expect(layout.detailWindow.ranks.isEmpty)
+        let bounds = ElementCallSmallCallLayout.floatingBounds(metrics: landscape, insets: input.floatingInsets).offsetBy(dx: 0, dy: 480)
+        #expect(bounds.contains(floating.frame))
+        let released = ElementCallSmallCallLayout.releasePosition(frame: floating.frame, velocity: .zero, in: bounds)
+        #expect(abs(released.x - 0.4) < 0.001)
+        #expect(abs(released.y - 0.6) < 0.001)
+        input.floatingPosition = ElementCallSmallCallLayout.releasePosition(frame: floating.frame, velocity: CGSize(width: -700, height: 500), in: bounds)
+        input.tiles = [local, share, bob, carol]
+        input.speakerID = carol.id
+        let held = ElementCallStageLayout.compute(input)
+        let moved = try placement(carol, in: held)
+        #expect(moved.frame.minX == bounds.minX)
+        #expect(moved.frame.maxY == bounds.maxY)
+        input.tiles = [local, share, bob]
+        #expect(ElementCallStageLayout.compute(input).readingOrder == [share.id, bob.id])
+        input.tiles = [local, share]
+        #expect(ElementCallStageLayout.compute(input).placements.map(\.id) == [share.id])
+    }
+    
+    @Test
+    func expandedGroupSpeakerShowsOnlyOurLiveCameraAndPreservesGridScroll() throws {
+        var camera = local
+        camera.hasVideo = true
+        let tiles = [camera, bob] + Self.members(16)
+        var input = ElementCallStageLayout.Input(tiles: tiles,
+                                                 spotlightID: bob.id,
+                                                 fullscreenID: bob.id,
+                                                 scrollOffset: 150,
+                                                 metrics: landscape,
+                                                 floatingInsets: .init(top: 0, bottom: 0, right: 59),
+                                                 isConnected: true)
+        let layout = ElementCallStageLayout.compute(input)
+        let ordinary = compute(tiles, spotlight: bob.id, offset: 150, metrics: landscape)
+        let floating = try placement(camera, in: layout)
+        #expect(floating.appearance == .floating)
+        #expect(floating.frame.maxX == landscape.cardsTrailing - 59)
+        #expect(layout.contentHeight == ordinary.contentHeight)
+        #expect(layout.pictureInPictureTileID == bob.id)
+        #expect(layout.detailWindow.also == [bob.id])
+        #expect(layout.readingOrder == [bob.id, camera.id])
+        input.tiles[0].hasVideo = false
+        #expect(ElementCallStageLayout.compute(input).placements.map(\.id) == [bob.id])
+        input.tiles = [camera, bob]
+        #expect(ElementCallStageLayout.compute(input).placements.map(\.id) == [bob.id])
+    }
+    
+    @Test
+    func ordinaryFullscreenPortraitAndRingingHaveNoCompanion() {
+        let share = Self.share("bob")
+        var input = ElementCallStageLayout.Input(tiles: [local, share, bob, carol],
+                                                 spotlightID: share.id,
+                                                 fullscreenID: share.id,
+                                                 metrics: landscape,
+                                                 isConnected: false)
+        #expect(ElementCallStageLayout.compute(input).placements.map(\.id) == [share.id])
+        input.isConnected = true
+        input.metrics = metrics
+        #expect(ElementCallStageLayout.compute(input).placements.map(\.id) == [share.id])
+        input.metrics = landscape
+        input.fullscreenID = carol.id
+        let layout = ElementCallStageLayout.compute(input)
+        #expect(layout.placements.map(\.id) == [carol.id])
+        #expect(layout.detailWindow == .init(ranks: 0..<0, also: [carol.id]))
+    }
+    
+    @Test
     func fullScreenGivesOneTileTheScreenAtTheOffsetAndKeepsTheContentHeight() throws {
         let tiles = [local] + Self.members(29)
         let grid = compute(tiles, spotlight: tiles[1].id, offset: 900)

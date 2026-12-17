@@ -69,7 +69,7 @@ struct ElementCallFailureView: View {
         .padding(24)
         .frame(maxWidth: 480)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(style.theme.bgCanvasDefault.ignoresSafeArea())
+        .background(ElementCallCanvas().ignoresSafeArea())
     }
     
     private func primaryButton(_ title: String, action: @escaping () -> Void) -> some View {

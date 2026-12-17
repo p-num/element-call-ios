@@ -1,5 +1,5 @@
-// swiftlint:disable all
-// Generated using SwiftGen, from Tools/SwiftGen/Templates/Strings.stencil. Do not edit: run scripts/download-strings.sh.
+{% if not param.lintGenerated %}// swiftlint:disable all
+{% endif %}// Generated using SwiftGen, from Tools/SwiftGen/Templates/Strings.stencil. Do not edit: run scripts/download-strings.sh.
 
 {% if tables.count > 0 %}
 import Foundation

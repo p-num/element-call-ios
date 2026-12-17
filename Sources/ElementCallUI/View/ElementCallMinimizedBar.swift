@@ -41,7 +41,14 @@ public struct ElementCallMinimizedBar: View {
                 // In the timer's place while anything is interrupted: the bar's one text line has
                 // room for one of them, and an outage is the more useful (034 R37). Tapping still
                 // restores the call rather than opening the list, which lives on the call screen.
-                if isInterrupted {
+                if let hold = holdStatus {
+                    Image(systemName: hold.icon)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(hold.accent)
+                        .accessibilityHidden(true)
+                    Text(hold.text)
+                        .lineLimit(1)
+                } else if isInterrupted {
                     style.icons.icon(.info, size: .small, relativeTo: .bodySMSemibold)
                         .accessibilityHidden(true)
                     Text(L10n.interruptions)
@@ -60,17 +67,45 @@ public struct ElementCallMinimizedBar: View {
             .foregroundStyle(.white)
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
-            .background(style.theme.bgAccentRest, in: Capsule())
+            .background(holdStatus != nil ? Color(red: 0.14, green: 0.16, blue: 0.21) : style.theme.bgAccentRest, in: Capsule())
+            .overlay {
+                if let hold = holdStatus {
+                    Capsule().strokeBorder(hold.accent, lineWidth: 1.5)
+                }
+            }
             .padding(.horizontal, 12)
             .padding(.top, 4)
         }
         .buttonStyle(.plain)
         // The bar's own label replaces what is drawn in it, so the indicator is said here or not
         // at all.
-        .accessibilityLabel(isInterrupted ? L10n.a11yReturnToCallInterruptedIos(L10n.interruptions) : L10n.a11yReturnToCallIos)
+        .accessibilityLabel(holdStatus.map { L10n.a11yReturnToCallInterruptedIos($0.text) } ?? (isInterrupted ? L10n.a11yReturnToCallInterruptedIos(L10n.interruptions) : L10n.a11yReturnToCallIos))
         .accessibilityIdentifier(ElementCallAccessibilityIdentifiers.minimizedBar)
         .environment(\.elementCallStyle, controller.style)
         .onReceive(namePublisher) { roomName = $0 }
+    }
+    
+    private struct HoldStatus {
+        let text: String
+        let icon: String
+        let accent: Color
+    }
+    
+    private var holdStatus: HoldStatus? {
+        guard let call = controller.call else { return nil }
+        let amber = Color(red: 0.96, green: 0.62, blue: 0.04)
+        let red = Color(red: 0.94, green: 0.27, blue: 0.27)
+        if call.isSystemInterrupted {
+            return HoldStatus(text: LetroL10n.onHold, icon: "pause.circle.fill", accent: amber)
+        }
+        if let peer = call.tiles.detail.values.first(where: { !$0.isLocal && $0.peerInterruption != nil })?.peerInterruption {
+            return switch peer {
+            case .interrupted: HoldStatus(text: LetroL10n.onHold, icon: "pause.circle.fill", accent: amber)
+            case .resuming: HoldStatus(text: LetroL10n.captureResuming, icon: "arrow.clockwise.circle.fill", accent: amber)
+            case .unavailable: HoldStatus(text: LetroL10n.mediaInterrupted, icon: "exclamationmark.triangle.fill", accent: red)
+            }
+        }
+        return nil
     }
     
     private var isInterrupted: Bool {

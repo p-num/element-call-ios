@@ -11,14 +11,14 @@ import Foundation
 /// through, and the sound effects on it.
 ///
 /// The call's rather than its media's, because a call has sounds before it has media: the core rings
-/// the callee right after the join, and the ringback plays from then, on the call's own output
+/// the callee right after the join, and a confirmed ring plays on the call's own output
 /// (spec 030 R23, R24; 024 R10). The media session borrows the engine when it connects and gives
 /// back what it added when it disconnects.
 final class CallAudio {
     let engine = CallAudioEngine()
     /// Arrives once the bundled files are decoded, off this actor; until then nothing plays.
     private var soundEffects: CallSoundEffectRenderer?
-    private var isRingbackWanted = false
+    private(set) var isRingbackWanted = false
     private var installation: Task<Void, Never>?
     /// Wanted once the call plays reaction sounds, and kept for the rest of the call after that.
     private var reactionSounds: CallSoundEffectRenderer.ReactionSounds?

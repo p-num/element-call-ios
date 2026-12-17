@@ -16,6 +16,40 @@ import Testing
 struct InterruptionEntriesTests {
     private let outage = MatrixRTCSignallingHealth.unreachable(since: Date(timeIntervalSince1970: 100))
     
+    @Test(arguments: [true, false])
+    func localCaptureRecovery(isDirect: Bool) {
+        var state = ElementCallScreenViewState(roomName: "Room", isDirect: isDirect, connection: .connected)
+        state.updateCaptureInterruption(microphone: .recovering, camera: .ready)
+        #expect(state.captureInterruption == LetroL10n.captureResuming)
+        state.updateCaptureInterruption(microphone: .recovering, camera: .unavailable)
+        #expect(state.captureInterruption == LetroL10n.cameraInterrupted)
+        state.updateCaptureInterruption(microphone: .unavailable, camera: .recovering)
+        #expect(state.captureInterruption == LetroL10n.microphoneInterrupted)
+        state.updateCaptureInterruption(microphone: .unavailable, camera: .unavailable)
+        #expect(state.captureInterruption == LetroL10n.captureInterrupted)
+        state.updateCaptureInterruption(isSystemInterrupted: true, microphone: .ready, camera: .ready)
+        #expect(state.captureInterruption == LetroL10n.onHold)
+        #expect(state.interruptionNotice?.name == nil)
+        #expect(state.interruptionNotice?.status == LetroL10n.onHold)
+        state.updateCaptureInterruption(isSystemInterrupted: false, microphone: .ready, camera: .ready)
+        #expect(state.captureInterruption == nil)
+        #expect(state.interruptionNotice == nil)
+    }
+    
+    @Test
+    func captureWarningDefersToReconnectionAndClearsOutsideLiveCalls() {
+        var state = ElementCallScreenViewState(roomName: "Room", connection: .connected)
+        state.isOwnMediaReconnecting = true
+        state.updateCaptureInterruption(microphone: .unavailable, camera: .ready)
+        #expect(state.captureInterruption == nil)
+        state.isOwnMediaReconnecting = false
+        state.updateCaptureInterruption(microphone: .unavailable, camera: .ready)
+        #expect(state.captureInterruption == LetroL10n.microphoneInterrupted)
+        state.connection = .idle
+        state.updateCaptureInterruption(microphone: .unavailable, camera: .ready)
+        #expect(state.captureInterruption == nil)
+    }
+    
     @Test
     func nothingInterruptedIsNoEntry() {
         #expect(ElementCallInterruption.entries(signalling: .reachable, record: .none).isEmpty)
@@ -84,6 +118,121 @@ struct InterruptionEntriesTests {
     func ourMediaFirstConnectingIsNoEntry() {
         let record = MatrixRTCInterruptions(ownMedia: .connecting)
         #expect(ElementCallInterruption.entries(signalling: .reachable, record: record).isEmpty)
+    }
+}
+
+@Suite("Interruption notice")
+@MainActor
+struct InterruptionNoticeTests {
+    typealias Fixtures = ElementCallPreviewFixtures
+    
+    @Test
+    func firstInterruptedPersonTakesPrecedenceUntilAllPeersRecover() {
+        var own = Fixtures.alice
+        own.peerInterruption = .interrupted
+        var share = Fixtures.share("Carol")
+        share.peerInterruption = .unavailable
+        var state = Fixtures.connected(tiles: [own, share, Fixtures.bob])
+        state.updateCaptureInterruption(microphone: .unavailable, camera: .ready)
+        #expect(state.interruptionNotice?.message == LetroL10n.microphoneInterrupted)
+        
+        var heidi = Fixtures.tile("Heidi")
+        heidi.peerInterruption = .interrupted
+        state.tiles.append(heidi)
+        #expect(state.interruptionNotice?.message == "\u{2068}Heidi\u{2069}: Temporarily on hold")
+        var carol = Fixtures.carol
+        carol.peerInterruption = .resuming
+        state.tiles.insert(carol, at: 2)
+        #expect(state.interruptionNotice?.message == "\u{2068}Carol\u{2069}: Resuming call…")
+        state.tiles[2].peerInterruption = .unavailable
+        #expect(state.interruptionNotice?.message == "\u{2068}Carol\u{2069}: Media interrupted")
+        state.tiles.remove(at: 2)
+        #expect(state.interruptionNotice?.name == "Heidi")
+        state.tiles.removeLast()
+        #expect(state.interruptionNotice?.message == LetroL10n.microphoneInterrupted)
+        state.updateCaptureInterruption(microphone: .ready, camera: .ready)
+        #expect(state.interruptionNotice == nil)
+    }
+    
+    private func secondDevice(userID: String, name: String) -> ElementCallTile {
+        ElementCallTile(id: MatrixRTCTileID(memberID: "\(userID):second"),
+                        userID: userID,
+                        displayName: name,
+                        avatarURL: nil,
+                        isLocal: false,
+                        isMicrophoneMuted: false,
+                        hasVideo: false,
+                        isSpeaking: false,
+                        handPosition: nil,
+                        isHero: false,
+                        stats: nil)
+    }
+    
+    @Test
+    func missingProfileFallsBackToUserIDThenStatus() {
+        var bob = Fixtures.bob
+        bob.peerInterruption = .interrupted
+        for name in [bob.userID, "", "  \n\t", "\u{200B}\u{202E}"] {
+            bob.displayName = name
+            let state = Fixtures.connected(tiles: [Fixtures.alice, bob], isDirect: true)
+            #expect(state.interruptionNotice?.name == bob.userID)
+            #expect(state.interruptionNotice?.status == LetroL10n.onHold)
+        }
+        
+        var unnamed = secondDevice(userID: "", name: " ")
+        unnamed.peerInterruption = .interrupted
+        let state = Fixtures.connected(tiles: [Fixtures.alice, unnamed])
+        #expect(state.interruptionNotice?.message == LetroL10n.onHold)
+    }
+    
+    @Test
+    func duplicateNamesAreQualifiedOnlyForDistinctRemotePeople() {
+        var bob = Fixtures.bob
+        bob.peerInterruption = .interrupted
+        var own = Fixtures.alice
+        own.displayName = "Bob"
+        var share = Fixtures.share("Carol")
+        share.displayName = "Bob"
+        let otherDevice = secondDevice(userID: bob.userID, name: "Bob")
+        let ownDevice = secondDevice(userID: own.userID, name: "Bob")
+        var state = Fixtures.connected(tiles: [own, ownDevice, share, otherDevice, bob])
+        #expect(state.interruptionNotice?.name == "Bob")
+        
+        var carol = Fixtures.carol
+        carol.displayName = "  Bo\u{200B}b \n"
+        state.tiles.append(carol)
+        #expect(state.interruptionNotice?.name == "Bob (\(bob.userID))")
+        state.tiles.removeLast()
+        #expect(state.interruptionNotice?.name == "Bob")
+    }
+    
+    @Test
+    func profileNamesPreservePersianAndJoinersWithoutDirectionOverrides() {
+        var bob = Fixtures.bob
+        bob.peerInterruption = .interrupted
+        bob.displayName = " \u{202E}سارا\u{202C}\t  می\u{200C}روم\n👩‍💻 "
+        var state = Fixtures.connected(tiles: [bob])
+        #expect(state.interruptionNotice?.name == "سارا می\u{200C}روم 👩‍💻")
+        state.tiles[0].displayName = "  123456  "
+        #expect(state.interruptionNotice?.name == "123456")
+    }
+    
+    @Test
+    func reconnectAndTeardownHideTheNoticeEvenBeforeTileCleanup() throws {
+        var bob = Fixtures.bob
+        bob.peerInterruption = .resuming
+        bob.displayName = "  رضا\n  100% "
+        var state = Fixtures.connected(tiles: [Fixtures.alice, bob], isDirect: true)
+        state.isOwnMediaReconnecting = true
+        #expect(state.interruptionNotice == nil)
+        state.isOwnMediaReconnecting = false
+        let message = try #require(state.interruptionNotice?.message)
+        #expect(message.contains("\u{2068}رضا 100%\u{2069}"))
+        // Foundation can add another pair of isolates around each substitution.
+        let visible = message.filter { $0 != "\u{2068}" && $0 != "\u{2069}" }
+        #expect(visible == "رضا 100%: Resuming call…")
+        state.connection = .ended(.left)
+        #expect(state.interruptionNotice == nil)
     }
 }
 

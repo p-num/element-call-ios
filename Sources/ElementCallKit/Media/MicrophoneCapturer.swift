@@ -17,7 +17,6 @@ import Synchronization
 final nonisolated class MicrophoneCapturer: @unchecked Sendable {
     private let engine: CallAudioEngine
     private let ring = PCMRingBuffer(capacity: AudioFormat.samplesPerFrame * 50)
-    private let isMuted = Atomic<Bool>(false)
     private let onLevel: @Sendable (MatrixRTCAudioLevel) -> Void
     
     private let tap: MicrophoneTap
@@ -45,7 +44,7 @@ final nonisolated class MicrophoneCapturer: @unchecked Sendable {
         // Converts to Int16 mono at the hardware rate on the render thread, then the drainer
         // resamples to 48 kHz. The conversion lives in MicrophoneTap so that the block provably
         // cannot reach the engine.
-        engine.installInputSink(tap.receiverBlock)
+        engine.installInputSink(tap)
         
         let drainer = Task.detached(priority: .userInitiated) { [weak self] in
             guard let self else { return }
@@ -55,10 +54,8 @@ final nonisolated class MicrophoneCapturer: @unchecked Sendable {
     }
     
     func stop() {
-        // Flag first, then clear: the tap writes from the render thread, and PCMRingBuffer is
-        // single-producer/single-consumer, so `clear()` moving the read index while a write is in
-        // flight is only safe once the tap has agreed to stop writing. The node itself is detached
-        // by the engine, asynchronously, and its block keeps firing until then.
+        // Revoke the generation before detaching. Only the drainer advances the ring's
+        // read index, including when discarding an old generation on restart.
         tap.stop()
         engine.removeInputSink()
         let drainer = state.withLock { state -> Task<Void, Never>? in
@@ -66,37 +63,26 @@ final nonisolated class MicrophoneCapturer: @unchecked Sendable {
             return state.drainer
         }
         drainer?.cancel()
-        ring.clear()
     }
     
     func setMuted(_ muted: Bool) {
-        isMuted.store(muted, ordering: .relaxed)
+        tap.setMuted(muted)
     }
     
     // MARK: - Private
     
     /// Resamples whatever the hardware produced into 480-sample 48 kHz frames and pushes them.
     private func drain() async {
-        var pending = [Int16]()
+        let frames = MicrophoneFrames()
         var frame = Data(count: AudioFormat.bytesPerFrame)
         
         while !Task.isCancelled {
-            let available = ring.availableToRead
-            if available < 64 {
+            guard frames.read(from: ring, tap: tap, resample: resampleToTarget) else {
                 try? await Task.sleep(for: .milliseconds(5))
                 continue
             }
             
-            var chunk = [Int16](repeating: 0, count: available)
-            chunk.withUnsafeMutableBufferPointer { ring.read(into: $0) }
-            pending += resampleToTarget(chunk)
-            
-            while pending.count >= AudioFormat.samplesPerFrame {
-                var samples = Array(pending.prefix(AudioFormat.samplesPerFrame))
-                pending.removeFirst(AudioFormat.samplesPerFrame)
-                
-                // Meter before the mute check: knowing the microphone is alive while muted is exactly
-                // the question a silent call raises.
+            while let samples = frames.nextFrame(tap: tap) {
                 let level = samples.withUnsafeBufferPointer { AudioLevelMeter.level(of: $0) }
                 let count = state.withLock { state -> UInt64 in
                     state.frameCount += 1
@@ -106,16 +92,20 @@ final nonisolated class MicrophoneCapturer: @unchecked Sendable {
                     onLevel(.init(level: level, frameCount: count, underrunCount: nil))
                 }
                 
-                guard !isMuted.load(ordering: .relaxed), let track = state.withLock({ $0.track }) else { continue }
-                
                 frame.withUnsafeMutableBytes { bytes in
                     bytes.copyBytes(from: samples.withUnsafeBufferPointer { UnsafeRawBufferPointer($0) })
                 }
+                // The meter, copy or a previous FFI send could have spanned a complete mute cycle.
+                let attempt = engine.recoverySnapshot.frameAttempt
+                guard let track = state.withLock({ $0.track }), !Task.isCancelled, frames.isCurrent(tap: tap) else { break }
                 do {
                     try await track.captureAudio(frame: FfiAudioFrame(data: frame,
                                                                       sampleRate: UInt32(AudioFormat.sampleRate),
                                                                       numChannels: UInt32(AudioFormat.channelCount),
                                                                       samplesPerChannel: UInt32(AudioFormat.samplesPerFrame)))
+                    if let attempt, frames.isCurrent(tap: tap) {
+                        engine.confirmMicrophoneFrame(attempt)
+                    }
                 } catch {
                     MatrixRTCLog.warning("captureAudio failed: \(error)")
                 }
