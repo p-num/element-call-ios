@@ -89,6 +89,7 @@ public final class MatrixRTCLocalCamera {
     /// Asynchronous by nature: one camera closes and another opens. Only while capturing, which is
     /// the only time the flip button is shown.
     public func switchCamera() throws {
+        guard isCapturing else { return }
         guard capturesCamera else {
             isFrontFacing.toggle()
             return

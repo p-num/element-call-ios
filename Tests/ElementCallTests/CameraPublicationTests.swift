@@ -75,6 +75,22 @@ struct CameraPublicationTests {
         await call.disconnect()
     }
     
+    @Test
+    func aLateFlipCannotRestartAStoppedLobbyCamera() throws {
+        let camera = MatrixRTCLocalCamera(capturesCamera: false)
+        try camera.start()
+        camera.stop()
+        try camera.switchCamera()
+        #expect(!camera.isCapturing)
+        #expect(camera.startCount == 1)
+        #expect(camera.isFrontFacing)
+        try camera.start()
+        try camera.switchCamera()
+        #expect(!camera.isFrontFacing)
+        #expect(camera.startCount == 2)
+        camera.stop()
+    }
+    
     @Test(arguments: [false, true])
     func heldLobbyHandoverHonorsCameraOffBeforeResume(turnOff: Bool) async throws {
         let transport = FakeMediaSession(holdingPublish: .camera)

@@ -534,6 +534,7 @@ public final class ElementCallScreenViewModel {
             // From the lobby on there is always our own tile, so the joining spinner is never drawn
             // and the preview is the tile it becomes (045 C5, R49). A call opened without a lobby
             // keeps its spinner until media is up, as before.
+            state.isFrontCamera = controller.localCamera?.isFrontFacing ?? true
             state.tiles = provisionalOwnTile().map { [$0] } ?? []
             state.reactions = []
             state.spotlightID = nil
