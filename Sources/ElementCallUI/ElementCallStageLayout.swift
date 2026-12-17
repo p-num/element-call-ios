@@ -189,7 +189,8 @@ struct ElementCallStageLayout: Equatable {
         // none of them.
         /// `ElementCallSmallCallLayout.speaker(...)`'s choice, held through silence.
         var speakerID: MatrixRTCTileID?
-        var ownCorner: ElementCallOwnTileCorner = .bottomRight
+        var floatingPosition = ElementCallFloatingPosition(.bottomRight)
+        var swappedPeerID: MatrixRTCTileID?
         /// Our own picture's upright width over height, once one has been drawn.
         var ownVideoAspect: CGFloat?
         var floatingInsets = ElementCallSmallCallLayout.FloatingInsets.zero
@@ -197,6 +198,7 @@ struct ElementCallStageLayout: Equatable {
         var isDirect = false
         /// The lobby's chrome, when the stage is the lobby's preview (045): what it keeps clear of.
         var lobbyInsets: LobbyInsets?
+        var isConnected = false
     }
     
     /// How far the lobby's preview keeps from the top of the stage's area and from the bottom safe
@@ -283,6 +285,9 @@ struct ElementCallStageLayout: Equatable {
         // clears the stale id when it notices.
         if let fullscreenID = input.fullscreenID, let tile = input.tiles.first(where: { $0.id == fullscreenID }) {
             layout = fullscreen(tile: tile, others: input.tiles.filter { $0.id != fullscreenID }, over: layout)
+            if input.isConnected, metrics.isLandscape, tile.id == input.spotlightID, !tile.isLocal {
+                layout.addSpotlightCompanion(to: tile, input: input)
+            }
         }
         return layout
     }
@@ -350,6 +355,45 @@ struct ElementCallStageLayout: Equatable {
                                pictureInPictureTileID: tile.id,
                                hiddenTileIDs: Set(others.map(\.id)))
     }
+    
+    /// A share follows the remote speaker. A group speaker leaves room for our own live camera.
+    /// The expanded picture keeps the system PiP anchor, scroll offset and content height.
+    private mutating func addSpotlightCompanion(to spotlight: ElementCallTile, input: Input) {
+        let companion: ElementCallTile
+        let people = input.tiles.filter { !$0.isScreenShare }
+        if spotlight.isScreenShare {
+            let candidates = people.filter { !$0.isLocal && !$0.isHero }
+            let speaker = ElementCallSmallCallLayout.speaker(tiles: candidates, held: input.speakerID)
+            guard let remote = candidates.first(where: { $0.id == speaker }) ?? candidates.first else { return }
+            companion = remote
+            // A reference carries no speaking flag. Keep the same bounded head as minimized PiP
+            // plus the held speaker, without requesting any extra video streams.
+            detailWindow.also.formUnion(candidates.prefix(Self.speakerDetailLimit).map(\.id))
+            detailWindow.also.insert(remote.id)
+        } else {
+            guard people.count >= 3, let local = people.first(where: { $0.isLocal && $0.hasVideo }) else { return }
+            companion = local
+        }
+        
+        let size = ElementCallSmallCallLayout.floatingSize(hasVideo: companion.hasVideo,
+                                                           videoAspect: companion.isLocal ? input.ownVideoAspect : nil,
+                                                           isLandscape: true)
+        let frame = ElementCallSmallCallLayout.floatingFrame(position: input.floatingPosition, size: size,
+                                                             metrics: input.metrics, insets: input.floatingInsets)
+        guard !frame.isEmpty else { return }
+        let rank = input.tiles.filter { !$0.isLocal }.firstIndex { $0.id == companion.id }
+        placements.append(ElementCallTilePlacement(tile: companion,
+                                                   frame: frame.offsetBy(dx: 0, dy: viewport.minY),
+                                                   appearance: .floating,
+                                                   isSpotlight: false,
+                                                   visibility: .live,
+                                                   orderIndex: rank,
+                                                   zIndex: Self.fullscreenZIndex + 1))
+        hiddenTileIDs.remove(companion.id)
+        readingOrder = [spotlight.id, companion.id]
+    }
+    
+    static let speakerDetailLimit = 8
     
     // MARK: - The arrangement
     

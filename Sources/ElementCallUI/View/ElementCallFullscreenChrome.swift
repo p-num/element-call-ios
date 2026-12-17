@@ -112,6 +112,7 @@ struct ElementCallFullscreenHandBadge: View {
 struct ElementCallFloatingControls: View {
     @Bindable var context: ElementCallScreenContext
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var onRaisedHandHeightChange: (CGFloat) -> Void = { _ in }
     
     /// How far up from the safe area it sits; the stage keeps the grid's end clear of it.
     static let edgePadding: CGFloat = 12
@@ -121,18 +122,23 @@ struct ElementCallFloatingControls: View {
     /// In the lobby, Join is under the bar: what the preview keeps clear of, above the safe area.
     static let lobbyClearance: CGFloat = clearance + lobbySpacing + ElementCallLobbyJoinButton.height
     
-    private var isPickerShown: Bool {
-        context.viewState.presentedSheet == .reactions
+    private static func showsBanner(in state: ElementCallScreenViewState) -> Bool {
+        state.showsRaisedHandBanner && state.presentedSheet != .reactions
+    }
+    
+    /// A hand can still be up when a group shrinks to two. Keep the floating tile clear of
+    /// the lower-hand button without moving the grid.
+    static func floatingClearance(in state: ElementCallScreenViewState, raisedHandHeight: CGFloat) -> CGFloat {
+        showsBanner(in: state) ? clearance + lobbySpacing + raisedHandHeight : clearance
     }
     
     var body: some View {
         let lobby = context.viewState.lobby
         VStack(spacing: Self.lobbySpacing) {
             Spacer()
-            // Over the stage rather than in the clearance, so the tiles do not move when a hand
-            // goes up. Not under the picker, whose scrim it would show through.
-            if context.viewState.showsRaisedHandBanner, !isPickerShown {
+            if Self.showsBanner(in: context.viewState) {
                 ElementCallRaisedHandBanner(context: context)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { onRaisedHandHeightChange($0) }
                     .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             }
             ElementCallControlsView(context: context, axis: .horizontal)

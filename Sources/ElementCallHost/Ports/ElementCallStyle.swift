@@ -18,6 +18,8 @@ import SwiftUI
 public nonisolated protocol ElementCallThemeProtocol: Sendable {
     // Backgrounds
     @MainActor var bgCanvasDefault: Color { get }
+    /// An optional vertical wash over the canvas, behind media and controls.
+    @MainActor var callBackgroundGradient: Gradient? { get }
     @MainActor var bgCanvasDefaultLevel: Color { get }
     @MainActor var bgSubtleSecondary: Color { get }
     @MainActor var bgAccentRest: Color { get }
@@ -72,6 +74,10 @@ public nonisolated protocol ElementCallThemeProtocol: Sendable {
 
 @MainActor
 public extension ElementCallThemeProtocol {
+    var callBackgroundGradient: Gradient? {
+        nil
+    }
+    
     /// The design's gradients, so a host theme written before these existed keeps compiling and
     /// gets the designed rings rather than none.
     func activeSpeakerBorder(in size: CGSize) -> [AnyShapeStyle] {

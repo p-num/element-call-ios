@@ -1,0 +1,13 @@
+"element_call_video_calling" = "Video call · Calling…";
+"element_call_video_ringing" = "Video call · Ringing…";
+"element_call_voice_calling" = "Voice call · Calling…";
+"element_call_voice_ringing" = "Voice call · Ringing…";
+"element_call_a11y_ringing" = "Ringing %1$@";
+"element_call_capture_resuming" = "Resuming call…";
+"element_call_microphone_interrupted" = "Microphone interrupted";
+"element_call_camera_interrupted" = "Camera interrupted";
+"element_call_capture_interrupted" = "Microphone and camera interrupted";
+"element_call_a11y_swap_tiles" = "Swap video tiles";
+"element_call_on_hold" = "Temporarily on hold";
+"element_call_media_interrupted" = "Media interrupted";
+"element_call_peer_interruption" = "%1$@: %2$@";

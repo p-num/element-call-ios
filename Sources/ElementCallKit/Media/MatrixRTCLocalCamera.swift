@@ -61,10 +61,14 @@ public final class MatrixRTCLocalCamera {
     /// Opens the device with no track: the frames reach the self view only. Does nothing while it is
     /// already open.
     public func start() throws {
+        try start(continuing: .ready)
+    }
+    
+    private func start(continuing publication: MatrixRTCMediaRecoveryState) throws {
         guard !isCapturing else { return }
         if capturesCamera {
             capturer.setInterfaceOrientation(orientation)
-            try capturer.startCapture()
+            try capturer.startCapture(continuing: publication)
             isFrontFacing = capturer.isFrontFacing
         }
         startCount += 1
@@ -109,15 +113,15 @@ public final class MatrixRTCLocalCamera {
     
     /// The track receives every frame from here on. Starts the capture if it was not running; one
     /// already running is left alone, which is the point (045 R49).
-    func publish(to track: FfiLocalTrack) throws {
+    func publish(to track: FfiLocalTrack, continuing publication: MatrixRTCMediaRecoveryState) throws {
         if capturesCamera {
             capturer.attach(track: track)
         }
         do {
-            try start()
+            try start(continuing: publication)
         } catch {
             if capturesCamera {
-                capturer.detach()
+                capturer.attach(track: nil)
             }
             throw error
         }
@@ -127,9 +131,27 @@ public final class MatrixRTCLocalCamera {
         frameObserver.set(observe)
     }
     
+    var recoveryState: MatrixRTCMediaRecoveryState {
+        capturesCamera ? capturer.recoveryState : .ready
+    }
+    
+    var isInterrupted: Bool {
+        capturesCamera && capturer.isInterrupted
+    }
+    
+    func setSuspended(_ suspended: Bool) {
+        guard capturesCamera else { return }
+        capturer.setSuspended(suspended)
+    }
+    
+    func expireRecovery() {
+        guard capturesCamera else { return }
+        capturer.expireRecovery()
+    }
+    
     /// The system took the camera away or gave it back. Without the multitasking-camera entitlement
     /// this fires on every backgrounding.
-    func setOnInterruption(_ handler: (@Sendable (Bool) -> Void)?) {
+    func setOnInterruption(_ handler: (@MainActor @Sendable () async -> Void)?) {
         guard capturesCamera else { return }
         capturer.onInterruption = handler
     }

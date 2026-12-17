@@ -46,10 +46,8 @@ final nonisolated class CameraCapturer: NSObject, AVCaptureVideoDataOutputSample
     
     private static let pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
     
-    /// The size the camera that ``startCapture()`` opens will send, for the publish that precedes
-    /// it: the layers are derived from it, so it has to be what the frames really are. The same
-    /// function picks the format the capture runs at, so a track attached to a capture already
-    /// running, as a lobby's preview is at Join, matches it (045 R49).
+    /// The size the camera that ``start(track:)`` opens will send, for the publish that precedes it:
+    /// the layers are derived from it, so it has to be what the frames really are.
     var publishedSize: CameraCaptureFormat.Size {
         Self.camera(front: isFrontFacing).flatMap(Self.captureFormat)?.1.output ?? CameraCaptureFormat.fallbackOutput
     }
@@ -77,31 +75,20 @@ final nonisolated class CameraCapturer: NSObject, AVCaptureVideoDataOutputSample
     private let onLocalFrame: @Sendable (MatrixRTCVideoFrame) -> Void
     /// The system took the camera away (app in the background, another app using it) or gave it back.
     /// Without the multitasking-camera entitlement this fires on every backgrounding.
-    var onInterruption: (@Sendable (Bool) -> Void)?
+    @MainActor var onInterruption: (@MainActor @Sendable () async -> Void)?
     private var interruptionObservers: [NSObjectProtocol] = []
+    @MainActor private var rotationCoordinator: AVCaptureDevice.RotationCoordinator?
+    @MainActor private var rotationObservation: NSKeyValueObservation?
     
     private struct State {
         var session: AVCaptureSession?
+        var output: AVCaptureVideoDataOutput?
+        var isSuspended = false
+        var isInterrupted = false
+        var recovery = MediaRestart()
         var track: FfiLocalTrack?
-        var isFrontFacing = true
-        var rotation: FfiVideoRotation = .deg0
-        /// Only for the moment before the coordinator has an angle.
+        var camera = CameraRotation(isFrontFacing: true, coordinatorAngle: nil)
         var interfaceOrientation: UIInterfaceOrientation = .portrait
-        /// The open camera's, replaced with the camera: it is what the frames are tagged from.
-        var coordinator: AVCaptureDevice.RotationCoordinator?
-        var coordinatorObservation: NSKeyValueObservation?
-        
-        mutating func updateRotation() {
-            let degrees = CameraRotation.degrees(coordinatorAngle: coordinator?.videoRotationAngleForHorizonLevelCapture,
-                                                 interfaceOrientation: interfaceOrientation,
-                                                 isFrontFacing: isFrontFacing)
-            rotation = switch degrees {
-            case 90: .deg90
-            case 180: .deg180
-            case 270: .deg270
-            default: .deg0
-            }
-        }
     }
     
     /// - Parameter onLocalFrame: a copy of each published frame for the self view.
@@ -111,15 +98,15 @@ final nonisolated class CameraCapturer: NSObject, AVCaptureVideoDataOutputSample
         let center = NotificationCenter.default
         interruptionObservers = [
             center.addObserver(forName: AVCaptureSession.wasInterruptedNotification, object: nil, queue: nil) { [weak self] notification in
-                guard let self, notification.object as? AVCaptureSession === state.withLock({ $0.session }) else { return }
+                guard let self, let session = notification.object as? AVCaptureSession else { return }
                 let reason = (notification.userInfo?[AVCaptureSessionInterruptionReasonKey] as? Int).flatMap(AVCaptureSession.InterruptionReason.init)
                 MatrixRTCLog.info("Camera interrupted: \(reason.map { "\($0)" } ?? "unknown reason")")
-                onInterruption?(true)
+                updateInterruption(true, for: session)
             },
             center.addObserver(forName: AVCaptureSession.interruptionEndedNotification, object: nil, queue: nil) { [weak self] notification in
-                guard let self, notification.object as? AVCaptureSession === state.withLock({ $0.session }) else { return }
+                guard let self, let session = notification.object as? AVCaptureSession else { return }
                 MatrixRTCLog.info("Camera interruption ended")
-                onInterruption?(false)
+                reconcileCapture(for: session, recovering: true)
             },
             // The one fact about heat a bug report can carry: the camera's encode is the call's
             // largest cost, and whether it heats a phone is measured rather than assumed.
@@ -141,39 +128,58 @@ final nonisolated class CameraCapturer: NSObject, AVCaptureVideoDataOutputSample
     }
     
     var isFrontFacing: Bool {
-        state.withLock { $0.isFrontFacing }
+        state.withLock { $0.camera.isFrontFacing }
     }
     
-    /// Whether the device is open. A capture with no track still feeds the self view: that is a
-    /// lobby's preview, before anything is published (045 R8).
-    var isCapturing: Bool {
-        state.withLock { $0.session != nil }
+    var recoveryState: MatrixRTCMediaRecoveryState {
+        state.withLock { $0.recovery.reportedState }
     }
     
-    /// Opens the device, unless it is open already: a second start would build a second session,
-    /// which is the restart R49 rules out.
-    func startCapture() throws {
-        guard !isCapturing else { return }
-        try configureSession(front: isFrontFacing)
+    func expireRecovery() {
+        state.withLock { $0.recovery.expire() }
     }
     
-    /// Sends the frames from here on to `track` as well as to the self view, without touching the
-    /// device: the camera a lobby opened carries on into the call (045 R49).
-    func attach(track: FfiLocalTrack) {
+    var isInterrupted: Bool {
+        state.withLock { $0.isInterrupted }
+    }
+    
+    func setSuspended(_ suspended: Bool) {
+        let session = state.withLock { state -> AVCaptureSession? in
+            guard state.isSuspended != suspended else { return nil }
+            state.isSuspended = suspended
+            state.recovery = MediaRestart(state: !suspended && state.session != nil ? .recovering : .ready)
+            if suspended, state.session != nil {
+                state.isInterrupted = true
+            }
+            return state.session
+        }
+        if let session {
+            reconcileCapture(for: session, recovering: !suspended)
+        }
+    }
+    
+    @MainActor
+    func attach(track: FfiLocalTrack?) {
         state.withLock { $0.track = track }
     }
     
-    /// The self view keeps its frames; only the published track stops receiving them.
-    func detach() {
-        state.withLock { $0.track = nil }
+    @MainActor
+    func startCapture(continuing publication: MatrixRTCMediaRecoveryState) throws {
+        try configureSession(front: isFrontFacing, continuing: publication)
     }
     
     /// Stops on the capture queue (never blocking the caller); the session is kept alive by the
     /// closure until it has really stopped, which is what makes dropping it safe.
+    @MainActor
     func stop() {
+        rotationObservation = nil
+        rotationCoordinator = nil
         let session = state.withLock { state -> AVCaptureSession? in
             defer {
+                state.recovery = MediaRestart()
                 state.session = nil
+                state.output = nil
+                state.isInterrupted = false
                 state.track = nil
             }
             return state.session
@@ -186,33 +192,16 @@ final nonisolated class CameraCapturer: NSObject, AVCaptureVideoDataOutputSample
     }
     
     /// Asynchronous by nature: one camera closes and another opens.
+    @MainActor
     func switchCamera() throws -> Bool {
         let front = !isFrontFacing
         try configureSession(front: front)
         return isFrontFacing
     }
     
-    /// The fallback for the moment before the camera's coordinator has an angle; frames carry the
-    /// result, pixels are not rotated.
+    /// Fallback when the active camera has no usable capture angle.
     func setInterfaceOrientation(_ orientation: UIInterfaceOrientation) {
-        updateRotation { $0.interfaceOrientation = orientation }
-    }
-    
-    /// Applies `change` and retags, logging when the tag moved: one line per turn of the phone
-    /// rather than per frame, and the one a bug report about a sideways picture needs.
-    private func updateRotation(_ change: (inout State) -> Void) {
-        let line = state.withLock { state -> String? in
-            let before = state.rotation
-            change(&state)
-            state.updateRotation()
-            guard before != state.rotation else { return nil }
-            let angle = state.coordinator?.videoRotationAngleForHorizonLevelCapture
-            return "Camera rotation \(state.rotation) (\(state.isFrontFacing ? "front" : "back"), "
-                + "coordinator \(angle.map { "\(Int($0))°" } ?? "none"), interface \(state.interfaceOrientation.rawValue))"
-        }
-        if let line {
-            MatrixRTCLog.info(line)
-        }
+        state.withLock { $0.interfaceOrientation = orientation }
     }
     
     // MARK: - AVCaptureVideoDataOutputSampleBufferDelegate
@@ -220,16 +209,23 @@ final nonisolated class CameraCapturer: NSObject, AVCaptureVideoDataOutputSample
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer),
               let planes = I420Repacker.repack(pixelBuffer) else { return }
-        let (track, rotation) = state.withLock { ($0.track, $0.rotation) }
+        let (active, track, rotation, mirror, attempt) = state.withLock { state in
+            (state.output === output && !state.isSuspended && !state.isInterrupted, state.track,
+             state.camera.tag(for: state.interfaceOrientation), state.camera.isFrontFacing, state.recovery.frameAttempt)
+        }
+        guard active else { return }
+        onLocalFrame(MatrixRTCVideoFrame(planes: planes, rotation: .init(rotation), isMirrored: mirror))
+        guard let track else { return }
         let timestamp = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
         let timestampUs = Int64(CMTimeGetSeconds(timestamp) * 1_000_000)
         
         let frame = planes.ffiFrame(rotation: rotation, timestampUs: timestampUs)
-        onLocalFrame(MatrixRTCVideoFrame(planes: planes, rotation: .init(rotation), isMirrored: isFrontFacing))
         
-        guard let track else { return }
         do {
             try track.captureVideo(frame: frame)
+            if let attempt, state.withLock({ $0.recovery.confirmFrame(attempt) }) {
+                notifyInterruption()
+            }
         } catch {
             MatrixRTCLog.warning("captureVideo failed: \(error)")
         }
@@ -237,7 +233,94 @@ final nonisolated class CameraCapturer: NSObject, AVCaptureVideoDataOutputSample
     
     // MARK: - Private
     
-    private func configureSession(front: Bool) throws {
+    private func notifyInterruption() {
+        Task { @MainActor [weak self] in await self?.onInterruption?() }
+    }
+    
+    private func updateInterruption(_ interrupted: Bool, for session: AVCaptureSession) {
+        let changed = state.withLock { state in
+            guard state.session === session, !state.isSuspended else { return false }
+            let previous = state.recovery.state
+            if interrupted, previous != .ready {
+                state.recovery = MediaRestart(state: .unavailable)
+            }
+            defer { state.isInterrupted = interrupted }
+            return state.isInterrupted != interrupted || previous != state.recovery.state
+        }
+        if changed {
+            notifyInterruption()
+        }
+    }
+    
+    private func reconcileCapture(for session: AVCaptureSession, recovering: Bool = false) {
+        queue.async { [weak self] in
+            guard let self else { return }
+            // Re-read after the queue hop. Off, a flip or another hold can retire this start.
+            guard let suspended = state.withLock({ $0.session === session ? $0.isSuspended : nil }) else { return }
+            if suspended {
+                session.stopRunning()
+            } else {
+                startCapture(session, recovering: recovering)
+            }
+        }
+    }
+    
+    private func startCapture(_ session: AVCaptureSession, recovering: Bool) {
+        dispatchPrecondition(condition: .onQueue(queue))
+        let retry = state.withLock { state -> Bool? in
+            guard state.session === session, !state.isSuspended, state.recovery.pending == nil else { return nil }
+            let previous = state.recovery.state
+            state.recovery.beginRetry()
+            return state.recovery.state != previous
+        }
+        guard let retry else { return }
+        if retry {
+            notifyInterruption()
+        }
+        if !session.isRunning, !session.isInterrupted {
+            session.startRunning()
+        }
+        // While the system still owns the camera, its interruption-ended notification will wake us.
+        // Only a failed reopen after that handoff warrants polling the device.
+        if session.isInterrupted || session.isRunning || !recovering || AVCaptureDevice.authorizationStatus(for: .video) != .authorized {
+            updateInterruption(session.isInterrupted || !session.isRunning, for: session)
+            return
+        }
+        let (ticket, changed) = state.withLock { state -> (MediaRestart.Ticket?, Bool) in
+            guard state.session === session, !state.isSuspended, state.isInterrupted else { return (nil, false) }
+            let previous = state.recovery.state
+            let ticket = state.recovery.schedule()
+            return (ticket, previous != state.recovery.state)
+        }
+        if changed {
+            notifyInterruption()
+        }
+        guard let ticket else { return }
+        queue.asyncAfter(deadline: .now() + .milliseconds(ticket.delayMilliseconds)) { [weak self, weak session] in
+            guard let self, let session,
+                  state.withLock({ $0.session === session && !$0.isSuspended && $0.recovery.claim(ticket) }) else { return }
+            startCapture(session, recovering: true)
+        }
+    }
+    
+    @MainActor
+    private func observeRotation(of device: AVCaptureDevice, output: AVCaptureVideoDataOutput) {
+        rotationObservation = nil
+        // On a Mac the camera follows the window and the coordinator always reports zero.
+        rotationCoordinator = ProcessInfo.processInfo.isiOSAppOnMac ? nil : AVCaptureDevice.RotationCoordinator(device: device, previewLayer: nil)
+        // The initial reading arrives synchronously before capture starts. Keep KVO outside the
+        // frame lock and reject callbacks from a retired camera, even after a flip back to it.
+        rotationObservation = rotationCoordinator?.observe(\.videoRotationAngleForHorizonLevelCapture, options: [.initial, .new]) { [weak self, weak output] _, change in
+            guard let self, let output else { return }
+            state.withLock { state in
+                guard state.output === output else { return }
+                state.camera.coordinatorAngle = change.newValue
+            }
+        }
+    }
+    
+    @MainActor
+    private func configureSession(front: Bool, continuing publication: MatrixRTCMediaRecoveryState = .ready) throws {
         guard let device = Self.camera(front: front) else {
             throw MatrixRTCError.media("No camera available")
         }
@@ -256,10 +339,6 @@ final nonisolated class CameraCapturer: NSObject, AVCaptureVideoDataOutputSample
         output.setSampleBufferDelegate(self, queue: queue)
         
         let session = AVCaptureSession()
-        // There is no audio input, so the session should leave the audio alone anyway; this makes a
-        // lobby's preview not depend on that, since the lobby must not take the phone's audio
-        // (045 R45, R47).
-        session.automaticallyConfiguresApplicationAudioSession = false
         session.beginConfiguration()
         guard session.canAddInput(input), session.canAddOutput(output) else {
             session.commitConfiguration()
@@ -283,8 +362,14 @@ final nonisolated class CameraCapturer: NSObject, AVCaptureVideoDataOutputSample
         // Sensor-native frames, with the rotation travelling as metadata: a rotation then changes
         // neither the frame size nor the track. Upright frames would turn 960x720 into 720x960 on
         // every rotation, and each receiver would freeze until the encoder's next key frame.
-        if let connection = output.connection(with: .video), connection.isVideoRotationAngleSupported(0) {
-            connection.videoRotationAngle = 0
+        if let connection = output.connection(with: .video) {
+            if connection.isVideoRotationAngleSupported(0) {
+                connection.videoRotationAngle = 0
+            }
+            if connection.isVideoMirroringSupported {
+                connection.automaticallyAdjustsVideoMirroring = false
+                connection.isVideoMirrored = false
+            }
         }
         session.commitConfiguration()
         let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
@@ -292,29 +377,24 @@ final nonisolated class CameraCapturer: NSObject, AVCaptureVideoDataOutputSample
             + "\(String(format: "%.1f", format.videoFieldOfView))°, sending \(choice.output.width)x\(choice.output.height)")
         
         let previous = state.withLock { state -> AVCaptureSession? in
-            defer { state.session = session }
+            defer {
+                // A flip during recovery starts a new attempt. Only its own frames can confirm it.
+                state.recovery = state.session == nil ? MediaRestart(continuing: publication)
+                    : MediaRestart(state: state.recovery.state == .ready ? .ready : .recovering)
+                state.session = session
+                state.output = output
+                // A configured capture session has yet to open its device.
+                state.isInterrupted = true
+                state.camera = CameraRotation(isFrontFacing: device.position == .front, coordinatorAngle: nil)
+            }
             return state.session
         }
-        // Each camera is mounted its own way, so it is retagged from its own coordinator at once rather
-        // than at the next turn of the phone. The observation retags on every turn after that.
-        //
-        // Not on a Mac, where an iPad app's camera arrives already cropped to the window's interface
-        // orientation and the coordinator answers 0° for every window shape: the table, from that
-        // same interface orientation, is the right answer there (#51).
-        let coordinator = ProcessInfo.processInfo.isiOSAppOnMac ? nil : AVCaptureDevice.RotationCoordinator(device: device, previewLayer: nil)
-        let observation = coordinator?.observe(\.videoRotationAngleForHorizonLevelCapture, options: [.new]) { [weak self] _, _ in
-            self?.updateRotation { _ in }
-        }
-        updateRotation {
-            $0.isFrontFacing = device.position == .front
-            $0.coordinator = coordinator
-            $0.coordinatorObservation = observation
-        }
+        observeRotation(of: device, output: output)
         // startRunning blocks; never on the main thread.
-        queue.async {
-            previous?.stopRunning()
-            session.startRunning()
-            MatrixRTCLog.info("Camera started (\(device.position == .front ? "front" : "back"))")
+        if let previous {
+            queue.async { previous.stopRunning() }
+            notifyInterruption()
         }
+        reconcileCapture(for: session)
     }
 }

@@ -73,6 +73,7 @@ nonisolated struct AccessibilityIdentifierTests {
     /// differ, or anything collecting identifiers into a set counts one person's two tiles as one.
     @Test("A tile is addressable by the member on it and the stream it draws")
     func tile() {
+        #expect(ElementCallAccessibilityIdentifiers.peerInterruption == "elementCall.peerInterruption")
         #expect(ElementCallAccessibilityIdentifiers.tile(memberID: "@bob:example.com:DEVICE")
             == "elementCall.tile.@bob:example.com:DEVICE")
         #expect(ElementCallAccessibilityIdentifiers.tile(MatrixRTCTileID(memberID: "@bob:example.com:DEVICE", kind: .person))

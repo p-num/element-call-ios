@@ -75,6 +75,39 @@ struct CameraPublicationTests {
         await call.disconnect()
     }
     
+    @Test(arguments: [false, true])
+    func heldLobbyHandoverHonorsCameraOffBeforeResume(turnOff: Bool) async throws {
+        let transport = FakeMediaSession(holdingPublish: .camera)
+        let camera = MatrixRTCLocalCamera(capturesCamera: false)
+        try camera.start()
+        let call = MatrixRTCMediaSession(localMemberID: "me", mediaSession: transport, camera: camera)
+        let handover = Task { try await call.setCameraEnabled(true) }
+        defer { transport.answerPublish() }
+        try await waitUntil { transport.hasPendingPublish }
+        call.setSystemInterrupted(true)
+        if turnOff {
+            call.requestCameraOff()
+        }
+        transport.answerPublish()
+        try await handover.value
+        #expect(transport.published.first?.muted == true)
+        #expect(!transport.localMutes.contains { $0.kind == .camera && !$0.muted })
+        #expect(camera.isCapturing == !turnOff)
+        call.setSystemInterrupted(false)
+        if turnOff {
+            #expect(!call.requestedCameraEnabled)
+            #expect(!camera.isCapturing)
+            #expect(!transport.localMutes.contains { $0.kind == .camera && !$0.muted })
+            try await call.setCameraEnabled(true)
+        }
+        try await waitUntil { transport.localMutes.last?.muted == false }
+        #expect(camera.isCapturing)
+        #expect(camera.startCount == (turnOff ? 2 : 1))
+        #expect(transport.published.count == 1)
+        await call.disconnect()
+        #expect(!camera.isCapturing)
+    }
+    
     @Test
     func cameraPublicationCompletingAfterDisconnectNeverStartsOrUnmutes() async throws {
         let transport = FakeMediaSession(holdingPublish: .camera)

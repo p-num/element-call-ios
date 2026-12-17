@@ -15,7 +15,14 @@ import SwiftUI
 @Observable
 @MainActor
 public final class ElementCallScreenContext {
-    public fileprivate(set) var viewState: ElementCallScreenViewState
+    public fileprivate(set) var viewState: ElementCallScreenViewState {
+        didSet {
+            if let swappedPeerID, swappedPeerID != viewState.swappablePeerID {
+                self.swappedPeerID = nil
+            }
+        }
+    }
+    
     /// Bound by the screen, so an alert shows once and clears itself.
     public var alertInfo: ElementCallAlert?
     /// The tile filling the screen, if any. Written by the view, like `alertInfo` above and unlike
@@ -42,10 +49,35 @@ public final class ElementCallScreenContext {
         }
     }
     
-    /// The corner our own floating tile is in (019 R18, R20). A way of looking, like the tile full
-    /// screen, so it lives here rather than in `viewState`: it outlives rotation, the grid and
-    /// minimizing, and only the end of the call puts it back.
-    public var ownTileCorner: ElementCallOwnTileCorner = .bottomRight
+    /// The stage unmounts while minimized, so the position and the selected peer live here.
+    var floatingPosition = ElementCallFloatingPosition(.bottomRight)
+    private(set) var swappedPeerID: MatrixRTCTileID?
+    
+    /// Existing hosts can still place the tile in a corner. Free positions report their quadrant.
+    public var ownTileCorner: ElementCallOwnTileCorner {
+        get {
+            if floatingPosition.y < 0.5 {
+                return floatingPosition.x < 0.5 ? .topLeft : .topRight
+            }
+            return floatingPosition.x < 0.5 ? .bottomLeft : .bottomRight
+        }
+        set { floatingPosition = .init(newValue) }
+    }
+    
+    var showsCameraSwitchInHeader: Bool {
+        swappedPeerID != nil && viewState.canSwitchCamera
+    }
+    
+    /// Touch and VoiceOver must offer the swap on the same live floating tile.
+    var swappableTileID: MatrixRTCTileID? {
+        guard viewState.isMaximized, fullscreenTileID == nil, viewState.swappablePeerID != nil else { return nil }
+        return swappedPeerID ?? viewState.tiles.first?.id
+    }
+    
+    func tapFloatingTile(_ tileID: MatrixRTCTileID) {
+        guard tileID == swappableTileID else { return }
+        swappedPeerID = swappedPeerID == nil ? viewState.swappablePeerID : nil
+    }
     
     /// Whether the full-screen chrome is up. Down to begin with, so entering full screen is the
     /// picture and nothing else, and a single tap brings the controls back.
@@ -187,6 +219,39 @@ public final class ElementCallScreenContext {
     }
 }
 
+extension ElementCallScreenViewState {
+    mutating func updateCaptureInterruption(isSystemInterrupted: Bool = false,
+                                            microphone: MatrixRTCMediaRecoveryState,
+                                            camera: MatrixRTCMediaRecoveryState) {
+        guard connection == .connected, !isOwnMediaReconnecting else {
+            self.isSystemInterrupted = false
+            captureInterruption = nil
+            return
+        }
+        self.isSystemInterrupted = isSystemInterrupted
+        if isSystemInterrupted {
+            captureInterruption = LetroL10n.onHold
+            return
+        }
+        // A failed source stays visible while the other one retries.
+        captureInterruption = switch (microphone, camera) {
+        case (.unavailable, .unavailable): LetroL10n.captureInterrupted
+        case (.unavailable, _): LetroL10n.microphoneInterrupted
+        case (_, .unavailable): LetroL10n.cameraInterrupted
+        case (.recovering, _), (_, .recovering): LetroL10n.captureResuming
+        case (.ready, .ready): nil
+        }
+    }
+    
+    var swappablePeerID: MatrixRTCTileID? {
+        // Our own share has a banner but no tile in the roster.
+        guard connection == .connected, isCameraEnabled, !isScreenSharing, tiles.count == 2,
+              let own = tiles.first, own.isLocal, own.hasVideo, !own.isScreenShare,
+              let peer = tiles.last, !peer.isLocal, !peer.isScreenShare, peer.userID != own.userID else { return nil }
+        return peer.id
+    }
+}
+
 /// One request to scroll the stage. See ``ElementCallScreenContext/scrollRequest``.
 public nonisolated struct ElementCallScrollRequest: Equatable, Sendable {
     public let offset: CGFloat
@@ -252,6 +317,7 @@ public final class ElementCallScreenViewModel {
         // has to be true before the first render: refresh() runs inside observe()'s Task, which has
         // not happened yet when a preview or a snapshot draws, and a control gated on one of these
         // would be missing from that first frame.
+        updateProgress(in: &context.viewState)
         context.viewState.isDeveloperModeEnabled = controller.options.isDeveloperModeEnabled
         context.viewState.isScreenSharingEnabled = controller.options.isScreenSharingEnabled
         context.viewState.canSwitchCamera = MatrixRTCMediaSession.canSwitchCamera
@@ -403,6 +469,13 @@ public final class ElementCallScreenViewModel {
         return profiles[userID]?.displayName ?? userID
     }
     
+    private func updateProgress(in state: inout ElementCallScreenViewState) {
+        state.connection = controller.connection
+        state.isStartingCall = controller.callData?.isStartingCall == true
+        state.isAudioCall = (controller.settledIntent ?? controller.callData?.intent) == .audio
+        state.connectedAt = controller.connectedAt
+    }
+    
     private func refresh() {
         // A closed lobby stays as it was while the host takes the screen down: redrawn as an ended
         // call, it flashed "Call ended" and a spinner over a call that never existed (045 R20).
@@ -410,14 +483,12 @@ public final class ElementCallScreenViewModel {
             return
         }
         var state = context.viewState
-        state.connection = controller.connection
-        state.isAudioCall = (controller.settledIntent ?? controller.callData?.intent) == .audio
+        updateProgress(in: &state)
         state.callee = if case .calling(let callee, _) = controller.connection {
             profiles[callee] ?? ElementCallMemberProfile(userID: callee, displayName: nil, avatarURL: nil)
         } else {
             nil
         }
-        state.connectedAt = controller.connectedAt
         state.audioOutputs = controller.audioOutputs
         state.audioOutput = controller.audioOutput
         state.isTileStatsVisible = controller.isTileStatsVisible
@@ -448,10 +519,14 @@ public final class ElementCallScreenViewModel {
         state.isHandRaised = controller.isHandRaised
         state.isSignallingReachable = controller.signalling.isReachable
         state.isOwnMediaReconnecting = (controller.call?.interruptions.ownMedia ?? .connected) != .connected
+        state.interruptionNoticeMemberID = controller.call?.tiles.interruptionNoticeMemberID
         // Above the guard as well: the server entry is the one that exists before media does.
         state.interruptions = controller.interruptions
         state.isOpenedOnLobby = controller.isOpenedOnLobby
         state.lobby = lobbyViewState()
+        state.updateCaptureInterruption(isSystemInterrupted: controller.call?.isSystemInterrupted == true,
+                                        microphone: controller.call?.microphoneRecovery ?? .ready,
+                                        camera: controller.call?.cameraRecovery ?? .ready)
         
         presentPendingNotices()
         
@@ -466,8 +541,8 @@ public final class ElementCallScreenViewModel {
             state.smallCallSpeakerID = nil
             // Only on a change: Observation notifies on every set, and this runs on every wake
             // while there is no call.
-            if context.ownTileCorner != .bottomRight {
-                context.ownTileCorner = .bottomRight
+            if context.floatingPosition != .init(.bottomRight) {
+                context.floatingPosition = .init(.bottomRight)
             }
             lastSpeakerID = nil
             controller.setSpotlightTile(nil)
@@ -494,8 +569,9 @@ public final class ElementCallScreenViewModel {
                                  profiles: profiles,
                                  youLabel: L10n.you,
                                  isLocalMicrophoneMuted: controller.isMicrophoneMuted,
-                                 localHasVideo: controller.isCameraEnabled,
+                                 localHasVideo: controller.isCameraEnabled && !call.isCameraInterrupted,
                                  missingKeys: call.membersMissingKeys,
+                                 showsPeerInterruptions: state.connection == .connected && !state.isOwnMediaReconnecting && !call.interruptions.isOwnMembershipLapsed && !call.hasEnded,
                                  // The flag is read before any stats, so that with the overlay down
                                  // none of them enters this method's observation access list.
                                  // `receiveStats` is rewritten every second whether anyone is looking
@@ -654,6 +730,7 @@ public final class ElementCallScreenViewModel {
                       isLocalMicrophoneMuted: Bool,
                       localHasVideo: Bool,
                       missingKeys: Set<String> = [],
+                      showsPeerInterruptions: Bool = true,
                       stats: (MatrixRTCTile) -> String? = { _ in nil }) -> [ElementCallTile] {
         func tile(_ ref: MatrixRTCTileRef) -> ElementCallTile {
             if let detail = roster.detail[ref.id] {
@@ -691,7 +768,8 @@ public final class ElementCallScreenViewModel {
                                                           unableToDecrypt: tile.unableToDecrypt,
                                                           isMissingKeys: missingKeys.contains(tile.memberID)),
                                    // Named "You", drawn with our own initial.
-                                   avatarName: tile.isLocal ? (profile?.displayName ?? tile.userID) : nil)
+                                   avatarName: tile.isLocal ? (profile?.displayName ?? tile.userID) : nil,
+                                   peerInterruption: showsPeerInterruptions ? tile.peerInterruption : nil)
                 // Our own mute and camera come from the call, not the tile: see `withLocalMedia`.
                 .withLocalMedia(isMicrophoneMuted: isLocalMicrophoneMuted, hasVideo: localHasVideo)
         }

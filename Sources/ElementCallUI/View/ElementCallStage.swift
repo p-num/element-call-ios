@@ -42,8 +42,10 @@ struct ElementCallStage: View {
     /// The screen has extended the stage under the side safe areas, for a picture that runs edge to
     /// edge (019 R4). Only then are the side insets the stage's to keep clear of.
     var extendsUnderSideSafeAreas = false
-    /// Where our floating tile sits; the context's, so it outlives this view (019 R20).
-    var ownCorner: ElementCallOwnTileCorner = .bottomRight
+    var floatingPosition = ElementCallFloatingPosition(.bottomRight)
+    var swappedPeerID: MatrixRTCTileID?
+    var swappableTileID: MatrixRTCTileID?
+    var isConnected = false
     /// A direct chat: our camera-off floating tile is hidden even when we are alone.
     var isDirect = false
     var canSwitchCamera = true
@@ -75,9 +77,8 @@ struct ElementCallStage: View {
     var onScrollIdle: () -> Void = { }
     /// A swipe or a VoiceOver adjustment on the spotlight asks for another hero (R22, R25).
     var onShowHero: (MatrixRTCTileID) -> Void = { _ in }
-    /// Our floating tile was dropped nearest this corner (019 R21). Called inside the animation
-    /// that takes the tile there, so the screen's write lands in the same transaction.
-    var onMoveOwnTile: (ElementCallOwnTileCorner) -> Void = { _ in }
+    var onMoveFloatingTile: (ElementCallFloatingPosition) -> Void = { _ in }
+    var onTapFloatingTile: (MatrixRTCTileID) -> Void = { _ in }
     let onAction: (ElementCallScreenViewAction) -> Void
     
     /// The visible top, in content coordinates. Fed back into the layout, which is what makes the
@@ -130,9 +131,7 @@ struct ElementCallStage: View {
     @State private var isUserScrolling = false
     /// The content height the origin was measured against.
     @State private var scrollDirectionContentHeight: CGFloat?
-    /// How far our floating tile is under the finger from its corner. Plain state rather than
-    /// `@GestureState`, which resets outside the release's animation and would put the tile back in
-    /// its old corner for a frame before it springs to the new one.
+    /// Reset in the same animation as the new position to avoid a jump on release.
     @State private var ownTileDrag: CGSize = .zero
     /// Our own picture's upright shape, which the floating tile takes (019 R10, R29). From the
     /// renderer, which knows within a frame, rather than the call's video info, which is polled
@@ -202,13 +201,16 @@ struct ElementCallStage: View {
                                                              liveTileIDs: liveTileIDs,
                                                              metrics: metrics,
                                                              speakerID: speakerID,
-                                                             ownCorner: ownCorner,
+                                                             floatingPosition: floatingPosition,
+                                                             swappedPeerID: swappedPeerID,
                                                              ownVideoAspect: ownVideoAspect,
                                                              floatingInsets: floatingInsets,
                                                              isDirect: isDirect,
-                                                             lobbyInsets: lobbyInsets))
+                                                             lobbyInsets: lobbyInsets,
+                                                             isConnected: isConnected))
             let floating = stage.placements.first { $0.appearance == .floating }
             let floatingBounds = ElementCallSmallCallLayout.floatingBounds(metrics: metrics, insets: floatingInsets)
+                .offsetBy(dx: 0, dy: fullscreenID == nil ? 0 : stage.viewport.minY)
             ScrollView(.vertical) {
                 ZStack(alignment: .topLeading) {
                     // The gaps between tiles and below the last row (017 R14). Behind the tiles
@@ -272,6 +274,11 @@ struct ElementCallStage: View {
                                                             ? stage.placements.first(where: \.isSpotlight).map { [Self.arrowFrame(step: -1, spotlight: $0.frame), Self.arrowFrame(step: 1, spotlight: $0.frame)] } ?? []
                                                             : []) { step in showHero(step, in: stage) })
                 .gesture(ownTileDragGesture(floating: floating, bounds: floatingBounds, width: metrics.area.width))
+                .onChange(of: floating?.id) { ownTileDrag = .zero }
+                .onChange(of: floatingBounds) {
+                    guard let floating else { return }
+                    ownTileDrag = ElementCallSmallCallLayout.clampedDrag(ownTileDrag, from: floating.frame, in: floatingBounds)
+                }
                 .transaction(value: fullscreenID) { transaction in
                     // Inside the stack's spring, so this is the move the completion waits for. With
                     // no animation at all it runs straight after the pass, as it must.
@@ -281,7 +288,8 @@ struct ElementCallStage: View {
                 .animation(animation, value: Arrangement(tiles: tiles,
                                                          spotlightID: spotlightID,
                                                          fullscreenID: fullscreenID,
-                                                         ownCorner: ownCorner,
+                                                         floatingPosition: floatingPosition,
+                                                         swappedPeerID: swappedPeerID,
                                                          ownVideoAspect: ownVideoAspect,
                                                          metrics: metrics,
                                                          lobbyInsets: lobbyInsets))
@@ -580,9 +588,8 @@ struct ElementCallStage: View {
         let tiles: [ElementCallTile]
         let spotlightID: MatrixRTCTileID?
         let fullscreenID: MatrixRTCTileID?
-        /// Our floating tile's corner and shape, so a move from VoiceOver and a change of shape
-        /// spring as a drag's release does (019 R25, R29).
-        let ownCorner: ElementCallOwnTileCorner
+        let floatingPosition: ElementCallFloatingPosition
+        let swappedPeerID: MatrixRTCTileID?
         let ownVideoAspect: CGFloat?
         let metrics: ElementCallStageLayout.Metrics
         /// Join: the preview animates into our own tile, the same view moving (045 R24).
@@ -608,14 +615,10 @@ struct ElementCallStage: View {
         // where the arrangement puts it — springs like every other tile's. They are two modifiers
         // for that reason: with one `position`, an arrangement change during a scroll carried the
         // sticky part on the spring, and it lagged the finger and sprang back to the top.
-        let pin = placement.isSpotlight || placement.appearance == .fullscreen ? stage.viewport.minY : 0
-        // Our floating tile answers neither tap: it does not go full screen (019 R14), and a tap on
-        // it does not toggle the chrome (R23). Its gestures stay attached, so the tap is still the
-        // tile's rather than falling through to the stage behind it. Only floating, not any own tile
-        // in a small call: from three people ours is an inline card cropped to 4:3, and full screen
-        // is the one place that shows all of what we send.
-        let isOwnFloatingTile = placement.tile.isLocal && placement.appearance == .floating
-        // The preview answers no tap, double tap or pinch: only its flip button does (045 R36).
+        let pinned = placement.isSpotlight || placement.appearance == .fullscreen || (placement.appearance == .floating && fullscreenID != nil)
+        let pin = pinned ? stage.viewport.minY : 0
+        // Keep the tap on the picture so the camera button still owns its own taps.
+        let isFloating = placement.appearance == .floating
         let isLobbyPreview = placement.appearance == .lobby
         return ElementCallTileView(tile: placement.tile,
                                    callProvider: callProvider,
@@ -635,21 +638,28 @@ struct ElementCallStage: View {
                                    // than an avatar (R49). The call is what stops its stream meanwhile.
                                    isVideoSuspended: false,
                                    contentFit: placement.contentFit,
-                                   allowsFullscreen: !isOwnFloatingTile && !isLobbyPreview,
+                                   allowsFullscreen: !isFloating && !isLobbyPreview,
+                                   allowsSwap: isFloating && placement.id == swappableTileID,
                                    canSwitchCamera: canSwitchCamera,
                                    isFrontCamera: isFrontCamera,
-                                   floatingCorner: placement.appearance == .floating ? ownCorner : nil,
+                                   floatingCorner: isFloating ? floatingPosition.corner : nil,
                                    isLoading: isLobbyPreview && isLobbyLoading,
                                    isCameraRefused: isLobbyPreview && isCameraRefused,
                                    // The same animation as a drag's release, so a move asked for by
                                    // VoiceOver is the same move (019 R25).
-                                   onMoveToCorner: { corner in withAnimation(animation) { onMoveOwnTile(corner) } },
+                                   onMoveToCorner: { corner in withAnimation(animation) { onMoveFloatingTile(.init(corner)) } },
                                    onContentAspectChange: { aspect in
                                        guard placement.tile.isLocal, aspect != ownVideoAspect else { return }
                                        ownVideoAspect = aspect
                                    },
                                    onToggleFullscreen: { onToggleFullscreen(placement.id) },
-                                   onToggleChrome: isOwnFloatingTile || isLobbyPreview ? { } : onToggleChrome,
+                                   onSingleTap: {
+                                       if isFloating {
+                                           onTapFloatingTile(placement.id)
+                                       } else if !isLobbyPreview {
+                                           onToggleChrome()
+                                       }
+                                   },
                                    onAction: onAction)
             .equatable()
             .background {
@@ -677,10 +687,6 @@ struct ElementCallStage: View {
             .transition(.asymmetric(insertion: knownTileIDs.contains(placement.id) ? .identity : Self.arrival, removal: Self.arrival))
     }
     
-    /// Our floating tile follows the finger, held inside the stage (019 R21), and on release springs
-    /// to the corner it was heading for: a flick carries it, a slow release does not. A cancelled
-    /// drag springs back.
-    ///
     /// The arithmetic is physical throughout, as the corners are; only what is drawn, and the rect a
     /// touch is accepted in, are converted to the stage's leading-relative positions.
     private func ownTileDragGesture(floating placement: ElementCallTilePlacement?, bounds: CGRect, width: CGFloat) -> ElementCallOwnTileDragGesture {
@@ -692,14 +698,15 @@ struct ElementCallStage: View {
                                                  ownTileDrag = ElementCallSmallCallLayout.clampedDrag(travel, from: floating, in: bounds)
                                              },
                                              onEnd: { velocity in
-                                                 guard let floating else { return }
+                                                 guard let floating else {
+                                                     ownTileDrag = .zero
+                                                     return
+                                                 }
                                                  let dropped = floating.offsetBy(dx: ownTileDrag.width, dy: ownTileDrag.height)
-                                                 let corner = ElementCallSmallCallLayout.releaseCorner(center: CGPoint(x: dropped.midX, y: dropped.midY),
-                                                                                                       velocity: velocity,
-                                                                                                       in: bounds)
+                                                 let position = ElementCallSmallCallLayout.releasePosition(frame: dropped, velocity: velocity, in: bounds)
                                                  withAnimation(animation) {
                                                      ownTileDrag = .zero
-                                                     onMoveOwnTile(corner)
+                                                     onMoveFloatingTile(position)
                                                  }
                                              },
                                              onCancel: {
@@ -824,7 +831,7 @@ struct ElementCallStage_Previews: PreviewProvider, TestablePreview {
                                 spotlightID: state.spotlightID,
                                 fullscreenID: fullscreen,
                                 speakerID: state.smallCallSpeakerID,
-                                ownCorner: ownCorner,
+                                floatingPosition: .init(ownCorner),
                                 memberCount: tiles.count,
                                 pictureInPictureSourceView: UIView(),
                                 callProvider: Fixtures.noCall,

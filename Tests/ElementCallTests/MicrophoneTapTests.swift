@@ -86,6 +86,96 @@ nonisolated struct MicrophoneTapTests {
         #expect(ring.availableToRead == 0)
     }
     
+    private func identity(_ samples: [Int16]) -> [Int16] {
+        samples
+    }
+    
+    private func render(_ tap: MicrophoneTap, value: Float, count: Int) {
+        withAudioBufferList([Float](repeating: value, count: count)) { list in
+            _ = tap.render(frameCount: AVAudioFrameCount(count), audioBufferList: list)
+        }
+    }
+    
+    @Test
+    func startingMutedAndResumingTheTapCannotWritePrivateSamples() {
+        let (tap, ring) = makeTap()
+        tap.setMuted(true)
+        tap.stop()
+        tap.resume()
+        tap.setMuted(true)
+        render(tap, value: -1, count: MicrophoneTap.scratchCapacity + 1)
+        #expect(ring.availableToRead == 0)
+        
+        tap.setMuted(false)
+        render(tap, value: 0.25, count: 480)
+        let frames = MicrophoneFrames()
+        #expect(frames.read(from: ring, tap: tap, resample: identity))
+        #expect(frames.nextFrame(tap: tap) == [Int16](repeating: 8191, count: 480))
+    }
+    
+    @Test
+    func delayedDrainDropsBacklogAndPartialFrameAcrossAMuteCycle() {
+        let (tap, ring) = makeTap()
+        let frames = MicrophoneFrames()
+        render(tap, value: 0.5, count: 240)
+        #expect(frames.read(from: ring, tap: tap, resample: identity))
+        #expect(frames.nextFrame(tap: tap) == nil)
+        render(tap, value: 1, count: 480)
+        tap.setMuted(true)
+        render(tap, value: -1, count: 960)
+        #expect(ring.availableToRead == 480)
+        
+        // The consumer missed the entire muted interval.
+        tap.setMuted(false)
+        render(tap, value: 0.25, count: 480)
+        #expect(frames.read(from: ring, tap: tap, resample: identity))
+        #expect(frames.nextFrame(tap: tap) == [Int16](repeating: 8191, count: 480))
+        #expect(frames.nextFrame(tap: tap) == nil)
+    }
+    
+    @Test
+    func muteDuringATrackSendRevokesTheRestOfTheDrainedBatch() {
+        let (tap, ring) = makeTap()
+        let frames = MicrophoneFrames()
+        render(tap, value: 1, count: 960)
+        #expect(frames.read(from: ring, tap: tap, resample: identity))
+        #expect(frames.nextFrame(tap: tap) != nil)
+        tap.setMuted(true)
+        tap.setMuted(false)
+        #expect(!frames.isCurrent(tap: tap))
+        #expect(frames.nextFrame(tap: tap) == nil)
+        #expect(!frames.read(from: ring, tap: tap, resample: identity))
+        
+        render(tap, value: 0.25, count: 480)
+        #expect(frames.read(from: ring, tap: tap, resample: identity))
+        #expect(frames.nextFrame(tap: tap) == [Int16](repeating: 8191, count: 480))
+    }
+    
+    @Test
+    func inputRestartRevokesBufferedFramesWithoutChangingMute() {
+        let (tap, ring) = makeTap()
+        let frames = MicrophoneFrames()
+        render(tap, value: 1, count: 960)
+        #expect(frames.read(from: ring, tap: tap, resample: identity))
+        #expect(frames.nextFrame(tap: tap) != nil)
+        // One frame is in flight, another is already drained, and one is still in the ring.
+        render(tap, value: 0.5, count: 480)
+        tap.invalidateInput()
+        #expect(!frames.isCurrent(tap: tap))
+        #expect(frames.nextFrame(tap: tap) == nil)
+        #expect(!frames.read(from: ring, tap: tap, resample: identity))
+        render(tap, value: 0.25, count: 480)
+        #expect(frames.read(from: ring, tap: tap, resample: identity))
+        #expect(frames.nextFrame(tap: tap) == [Int16](repeating: 8191, count: 480))
+        #expect(frames.nextFrame(tap: tap) == nil)
+        
+        tap.setMuted(true)
+        tap.invalidateInput()
+        render(tap, value: 1, count: 480)
+        #expect(tap.activeGeneration == nil)
+        #expect(ring.availableToRead == 0)
+    }
+    
     @Test
     func writesNothingAfterStopAndResumes() {
         let (tap, ring) = makeTap()

@@ -39,6 +39,16 @@ public nonisolated struct ElementCallTile: Identifiable, Equatable, Sendable {
     /// The name the avatar takes its initial from, when it is not ``displayName``: our own tile is
     /// named "You", and its avatar is still ours, Alice's A rather than You's Y.
     public internal(set) var avatarName: String?
+    var peerInterruption: MatrixRTCPeerInterruption?
+    
+    var peerInterruptionLabel: String? {
+        switch peerInterruption {
+        case .interrupted: LetroL10n.onHold
+        case .resuming: LetroL10n.captureResuming
+        case .unavailable: LetroL10n.mediaInterrupted
+        case nil: nil
+        }
+    }
     
     public var memberID: String {
         id.memberID
@@ -121,6 +131,17 @@ public nonisolated struct ElementCallScreenViewState: Equatable, Sendable {
     /// Whether the room is a direct chat. False until the room has been read.
     public var isDirect = false
     public var connection: ElementCallConnection = .idle
+    var isStartingCall = false
+    
+    /// An outgoing Direct call may be joining before the core reports a ring attempt.
+    var outgoingRingPhase: MatrixRTCRingPhase? {
+        switch connection {
+        case .calling(_, let ring): ring
+        case .joining, .connectingMedia: isStartingCall && isDirect && connectedAt == nil ? .sending : nil
+        default: nil
+        }
+    }
+    
     /// Whether the call was started as a voice call, which the ringing screen's icon says.
     public var isAudioCall = false
     /// Whom a direct call is ringing, while it rings; resolved from the room's members, so a name
@@ -130,6 +151,7 @@ public nonisolated struct ElementCallScreenViewState: Equatable, Sendable {
     public var memberCount = 0
     /// Ourselves first, then the model's ranking untouched. See ``ElementCallScreenViewModel``.
     public var tiles: [ElementCallTile] = []
+    var interruptionNoticeMemberID: String?
     public var isMicrophoneMuted = false
     public var isCameraEnabled = false
     public var isFrontCamera = true
@@ -171,6 +193,9 @@ public nonisolated struct ElementCallScreenViewState: Equatable, Sendable {
     public var isSignallingReachable = true
     /// Our own media server is being reconnected, so a share could not start (034 R15).
     public var isOwnMediaReconnecting = false
+    /// Device capture can be interrupted while RTC transport is healthy.
+    var isSystemInterrupted = false
+    var captureInterruption: String?
     /// What the service interruptions list shows, at most one entry per kind; empty when nothing is
     /// interrupted, which is when the indicator goes (034 R35).
     public var interruptions: [ElementCallInterruption] = []

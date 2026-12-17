@@ -8,11 +8,9 @@
 /// What a direct call sounds like while it rings and as it ends, read off the core's status
 /// (spec 030, R23 and R25).
 nonisolated enum RingingSoundPolicy {
-    /// From the moment the ring is out until anything else happens. Not while it is still being
-    /// sent: nobody's phone is ringing yet.
-    static func playsRingback(_ status: MatrixRTCCallStatus) -> Bool {
+    static func playsRingback(_ status: MatrixRTCCallStatus, confirmed: Bool) -> Bool {
         if case .calling(_, .ringing, _) = status {
-            true
+            confirmed
         } else {
             false
         }

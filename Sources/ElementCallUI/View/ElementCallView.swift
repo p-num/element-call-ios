@@ -19,6 +19,7 @@ struct ElementCallView: View {
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     @Environment(\.elementCallChromeReturnDelay) private var chromeReturnDelay
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.layoutDirection) private var layoutDirection
     @Bindable var context: ElementCallScreenContext
     /// Measured while drawn and kept while not, so the clearance it reserves can change in the same
     /// transaction as the chrome rather than a layout pass later. Started at what they measure at
@@ -26,6 +27,7 @@ struct ElementCallView: View {
     /// started at zero, the banner's row of tiles began underneath it.
     @State private var topBarHeight: CGFloat = 44
     @State private var bannerHeight: CGFloat = 28
+    @State private var raisedHandHeight: CGFloat = 0
     /// Set when a scroll-hide starts counting down to its return; any change cancels the count.
     @State private var scrollIdleToken: Int?
     /// A single tap waiting out ``chromeTapDelay`` before it toggles anything. A second tap within
@@ -56,14 +58,14 @@ struct ElementCallView: View {
                 } else if context.viewState.isMaximized {
                     // Minimized (bar or Picture in Picture): nothing mounted, so the tiles' streams
                     // close and only the window's own slot keeps decoding.
-                    style.theme.bgCanvasDefault.ignoresSafeArea()
+                    ElementCallCanvas().ignoresSafeArea()
                     
                     // The whole container, whatever the chrome is doing: the chrome is drawn over
                     // the stage (017 R2) and the stage keeps clear of it by a content margin, not by
                     // giving up its frame. A frame that changes height makes the scroller clamp its
                     // offset unasked, and a margin is the one change UIKit applies without moving
                     // the content under a finger (R6).
-                    content(isLandscape: isLandscape, stageWidth: geometry.size.width)
+                    content(isLandscape: isLandscape, stageWidth: geometry.size.width, safeArea: geometry.safeAreaInsets)
                         // A fitted picture is centred on what it is given, so full screen gives
                         // it the screen: centred on the notch-shaped remainder instead, the
                         // letterbox above and below would not match. A small call's full-bleed
@@ -121,11 +123,16 @@ struct ElementCallView: View {
                             .transition(.opacity)
                             .zIndex(2)
                     } else {
-                        ElementCallFloatingControls(context: context)
+                        ElementCallFloatingControls(context: context) { raisedHandHeight = $0 }
                             .chromeSlide(isVisible: isStageChromeVisible,
-                                         by: Self.controlsClearance + geometry.safeAreaInsets.bottom,
+                                         by: floatingControlsClearance + geometry.safeAreaInsets.bottom,
                                          reduceMotion: reduceMotion)
                             .zIndex(2)
+                    }
+                    
+                    if let notice = context.viewState.interruptionNotice {
+                        interruptionBanner(notice)
+                            .zIndex(3)
                     }
                     
                     // Over everything, the full-screen controls included, since it is opened from
@@ -255,6 +262,60 @@ struct ElementCallView: View {
         .onDisappear { ElementCallIdleTimer.shared.screenDisappeared(idleTimerScreen) }
     }
     
+    private func interruptionBanner(_ notice: ElementCallInterruptionNotice) -> some View {
+        let message = notice.message
+        let accent: Color = notice.kind == .unavailable
+            ? Color(red: 0.94, green: 0.27, blue: 0.27)
+            : Color(red: 0.96, green: 0.62, blue: 0.04)
+        let iconName = switch notice.kind {
+        case .onHold: "pause.circle.fill"
+        case .resuming: "arrow.clockwise.circle.fill"
+        case .unavailable: "exclamationmark.triangle.fill"
+        }
+        return HStack(spacing: 10) {
+            Image(systemName: iconName)
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundStyle(accent)
+                .accessibilityHidden(true)
+            Group {
+                if let name = notice.name {
+                    ViewThatFits(in: .horizontal) {
+                        Text(message)
+                            .fixedSize(horizontal: true, vertical: false)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(name)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Text(notice.status)
+                        }
+                    }
+                } else {
+                    Text(message)
+                }
+            }
+        }
+        .font(style.theme.bodyLGSemibold)
+        .foregroundStyle(.white)
+        .multilineTextAlignment(.leading)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .background(Color(red: 0.08, green: 0.09, blue: 0.12).opacity(0.94), in: RoundedRectangle(cornerRadius: 18))
+        .overlay {
+            RoundedRectangle(cornerRadius: 18)
+                .strokeBorder(accent, lineWidth: 1.5)
+        }
+        .shadow(color: .black.opacity(0.42), radius: 12, y: 4)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(message))
+        .padding(.horizontal, 16)
+        .padding(.bottom, floatingControlsClearance + 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        .allowsHitTesting(false)
+        .onChange(of: message, initial: true) { _, text in
+            AccessibilityNotification.Announcement(text).post()
+        }
+    }
+    
     /// The stage is gone while minimized, so nothing declares the window. A small head range plus
     /// whatever the window continues (R52, partial: see the core-rs feedback on a call-wide "any
     /// remote video" flag); the stage declares its own again the moment it is back.
@@ -301,19 +362,41 @@ struct ElementCallView: View {
         fullscreenTile == nil && ElementCallSmallCallLayout.isFullBleed(context.viewState.tiles)
     }
     
-    /// What our floating tile keeps clear of while the chrome is up (019 R19). Nothing at the top in
-    /// portrait: the content already starts under the top bar, which never leaves there.
-    private func floatingInsets(isLandscape: Bool) -> ElementCallSmallCallLayout.FloatingInsets {
-        let isVisible = isStageChromeVisible
-        let topBarRoom = topBarHeight + Self.topChromeSpacing
-        // Content starts under the portrait top bar, so in a one-to-one call the tile reaches up
-        // into the room it leaves.
+    private var floatingControlsClearance: CGFloat {
+        ElementCallFloatingControls.floatingClearance(in: context.viewState, raisedHandHeight: raisedHandHeight)
+    }
+    
+    /// Portrait content already clears the top bar and sharing banner. Landscape draws behind
+    /// both, and the banner stays visible when the bar slides away.
+    static func floatingInsets(isLandscape: Bool, isFullBleed: Bool, isVisible: Bool, topBarHeight: CGFloat, bannerHeight: CGFloat?, controlsHeight: CGFloat) -> ElementCallSmallCallLayout.FloatingInsets {
+        let topBarRoom = topBarHeight + topChromeSpacing
         let top: CGFloat = if isLandscape {
-            isVisible ? topBarRoom : 0
+            (isVisible ? topBarRoom : 0) + bannerClearance(bannerHeight)
         } else {
             isFullBleed && !isVisible ? -topBarRoom : 0
         }
-        return .init(top: top, bottom: isVisible ? Self.controlsClearance : 0)
+        return .init(top: top, bottom: isVisible ? controlsHeight : 0)
+    }
+    
+    private func stageFloatingInsets(isLandscape: Bool, safeArea: EdgeInsets) -> ElementCallSmallCallLayout.FloatingInsets {
+        guard fullscreenTile != nil else {
+            return Self.floatingInsets(isLandscape: isLandscape,
+                                       isFullBleed: isFullBleed,
+                                       isVisible: isStageChromeVisible,
+                                       topBarHeight: topBarHeight,
+                                       bannerHeight: context.viewState.isScreenSharing ? bannerHeight : nil,
+                                       controlsHeight: floatingControlsClearance)
+        }
+        // The fullscreen picture ignores every safe area. The companion must stay inside them.
+        let visible = context.isFullscreenChromeVisible
+        return .init(top: safeArea.top + (visible ? 44 + Self.topChromeSpacing : 0),
+                     bottom: safeArea.bottom + (visible ? floatingControlsClearance : 0),
+                     left: layoutDirection == .leftToRight ? safeArea.leading : safeArea.trailing,
+                     right: layoutDirection == .leftToRight ? safeArea.trailing : safeArea.leading)
+    }
+    
+    private static func bannerClearance(_ height: CGFloat?) -> CGFloat {
+        height.map { $0 + topChromeSpacing } ?? 0
     }
     
     /// What the lobby's preview keeps clear of: the top bar, which floats over the stage in landscape
@@ -441,11 +524,7 @@ struct ElementCallView: View {
     /// stage, as the design draws it, so an outage moves no tile.
     static func topClearance(isLandscape: Bool, isFullscreen: Bool, topBarHeight: CGFloat, bannerHeight: CGFloat?) -> CGFloat {
         guard !isLandscape, !isFullscreen else { return 0 }
-        var clearance = topBarHeight + topChromeSpacing
-        if let bannerHeight {
-            clearance += bannerHeight + topChromeSpacing
-        }
-        return clearance
+        return topBarHeight + topChromeSpacing + bannerClearance(bannerHeight)
     }
     
     /// The top bar and the banner, over the stage. The banner is not chrome and stays (R3).
@@ -477,17 +556,16 @@ struct ElementCallView: View {
                     .opacity(isVisible ? 1 : 0)
                     .allowsHitTesting(false)
             } else {
-                // Sized explicitly from the screen's top edge rather than stretched there by
-                // `ignoresSafeArea`: the scroller runs under the status bar too, and a band of zero
-                // height is not stretched at all, so with the chrome away the spotlight showed
-                // through under the island.
-                style.theme.bgCanvasDefault
-                    .frame(height: safeArea.top + Self.topClearance(isLandscape: false,
-                                                                    isFullscreen: false,
-                                                                    topBarHeight: topBarHeight,
-                                                                    bannerHeight: isSharing ? bannerHeight : nil))
-                    .frame(maxHeight: .infinity, alignment: .top)
-                    .ignoresSafeArea(edges: .top)
+                // Clip a full-height canvas so the gradient continues across the bar's lower edge.
+                ElementCallCanvas()
+                    .mask(alignment: .top) {
+                        Rectangle().frame(height: safeArea.top + Self.topClearance(isLandscape: false,
+                                                                                   isFullscreen: false,
+                                                                                   topBarHeight: topBarHeight,
+                                                                                   bannerHeight: isSharing ? bannerHeight : nil))
+                    }
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
             }
             VStack(spacing: Self.topChromeSpacing) {
                 topBar
@@ -558,6 +636,12 @@ struct ElementCallView: View {
             }
             
             Spacer()
+            
+            if context.showsCameraSwitchInHeader {
+                ElementCallCameraSwitchButton(isFrontCamera: context.viewState.isFrontCamera) {
+                    context.send(viewAction: .switchCamera)
+                }
+            }
             
             // The settings menu: every item opens a sheet of its own (043 R5). Entries the design has
             // to come go above these two, which always end the menu (R3), and Developer options is
@@ -638,17 +722,15 @@ struct ElementCallView: View {
         case .lobby:
             // Nothing: the lobby is not joining anything until Join (045 R6).
             EmptyView()
-        case .idle, .joining:
-            // From a lobby this is the joining state R23 asks for: our tile is already on the stage,
-            // so no spinner says it (Android's appendix, item 7).
-            Text(L10n.joining).font(style.theme.bodySM).foregroundStyle(style.theme.textSecondary)
-        case .connectingMedia:
-            Text(L10n.connecting).font(style.theme.bodySM).foregroundStyle(style.theme.textSecondary)
-        case .calling:
+        case .idle, .joining, .connectingMedia, .calling:
             HStack(spacing: 4) {
-                style.icons.icon(context.viewState.isAudioCall ? .voiceCall : .videoCall, size: .xSmall, relativeTo: .bodySM)
-                    .accessibilityHidden(true)
-                Text(L10n.calling)
+                if let ring = context.viewState.outgoingRingPhase {
+                    style.icons.icon(context.viewState.isAudioCall ? .voiceCall : .videoCall, size: .xSmall, relativeTo: .bodySM)
+                        .accessibilityHidden(true)
+                    Text(ring.progressLabel(isAudioCall: context.viewState.isAudioCall))
+                } else {
+                    Text(context.viewState.connection == .connectingMedia ? L10n.connecting : L10n.joining)
+                }
             }
             .font(style.theme.bodySM)
             .foregroundStyle(style.theme.textSecondary)
@@ -682,12 +764,12 @@ struct ElementCallView: View {
     /// on ``ElementCallFloatingControls``, which the full-screen chrome shares.
     static let controlsClearance = ElementCallFloatingControls.clearance
     /// The ranks kept in detail while minimized: enough for the bar and the window's fallbacks.
-    static let minimizedDetailWindowLength = 8
+    static let minimizedDetailWindowLength = ElementCallStageLayout.speakerDetailLimit
     /// Between the top bar and the banner, and between them and the stage's content.
     static let topChromeSpacing: CGFloat = 12
     
     @ViewBuilder
-    private func content(isLandscape: Bool, stageWidth: CGFloat) -> some View {
+    private func content(isLandscape: Bool, stageWidth: CGFloat, safeArea: EdgeInsets) -> some View {
         let state = context.viewState
         // The spinner means "no call yet". That used to be the same thing as "no tiles" and is not
         // any more: the model's ranked list is *empty* when you are the only person in the call, and
@@ -699,7 +781,7 @@ struct ElementCallView: View {
         // Nor does a ringing call wait on screen: the callee's avatar is the stage, with our own
         // tile over it once our media is up (030 R15, R16).
         if let callee = state.callee {
-            ElementCallRingingAvatar(callee: callee, fallbackName: state.roomName)
+            ElementCallRingingAvatar(callee: callee, fallbackName: state.roomName, connection: state.connection)
                 .accessibilityFocused($isRingingAvatarFocused)
                 .onAppear { isRingingAvatarFocused = true }
                 .transition(.opacity)
@@ -716,9 +798,12 @@ struct ElementCallView: View {
                              spotlightID: state.spotlightID,
                              fullscreenID: fullscreenTile?.id,
                              speakerID: state.smallCallSpeakerID,
-                             floatingInsets: floatingInsets(isLandscape: isLandscape),
+                             floatingInsets: stageFloatingInsets(isLandscape: isLandscape, safeArea: safeArea),
                              extendsUnderSideSafeAreas: isFullBleed,
-                             ownCorner: context.ownTileCorner,
+                             floatingPosition: context.floatingPosition,
+                             swappedPeerID: context.swappedPeerID,
+                             swappableTileID: context.swappableTileID,
+                             isConnected: state.connection == .connected,
                              isDirect: state.isDirect,
                              canSwitchCamera: state.canSwitchCamera,
                              isFrontCamera: state.isFrontCamera,
@@ -750,7 +835,11 @@ struct ElementCallView: View {
                              // A way of looking, so it lives on the context beside the fullscreen
                              // tile; the view model resolves it by identity on the next refresh.
                              onShowHero: { context.shownHeroID = $0 },
-                             onMoveOwnTile: { context.ownTileCorner = $0 }) { action in
+                             onMoveFloatingTile: { context.floatingPosition = $0 },
+                             onTapFloatingTile: { tileID in
+                                 isChromeTapPending = false
+                                 context.tapFloatingTile(tileID)
+                             }) { action in
                 context.send(viewAction: action)
             }
             .onAppear { applyStageChrome(.stageAppeared(isLandscape: isLandscape)) }

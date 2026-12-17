@@ -267,6 +267,30 @@ struct CallGenerationTests {
         #expect(updates == 1)
     }
     
+    @Test(arguments: [false, true])
+    func prejoinDismissalCannotCloseASameRoomReplacement(redial: Bool) async throws {
+        let system = ElementCallFakeSystem()
+        let controller = makeController(backend: HeldBackend(), system: system)
+        let room = ElementCallFakeRoom()
+        controller.setPreviewState(callData: .init(isAudioCall: true, isStartingCall: true), room: room, connection: .joining)
+        var closed = false
+        let subscription = controller.actions.sink { action in
+            if case .ended = action {
+                #expect(!system.requests.contains(.end(roomID: room.roomID, reason: .local)))
+                controller.reset()
+                if redial {
+                    controller.setPreviewState(callData: .init(isAudioCall: false, isStartingCall: true), room: room, connection: .joining)
+                }
+                closed = true
+            }
+        }
+        defer { subscription.cancel() }
+        controller.hangUp()
+        try await waitUntil { closed }
+        #expect(system.requests.contains(.end(roomID: room.roomID, reason: .local)) == !redial)
+        #expect(controller.connection == (redial ? .joining : .idle))
+    }
+    
     @Test
     func theHostCanResetSynchronouslyFromTheEndedAction() async throws {
         let controller = makeController(backend: HeldBackend())

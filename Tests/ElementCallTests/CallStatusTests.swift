@@ -68,6 +68,12 @@ struct CallStatusTests {
         #expect(fixture.controller.connection == .calling(callee: callee, ring: .sending))
         
         fixture.rtcCall.statusSubscription.push(.calling(callee: callee, ring: .ringing(eventId: "$direct", sentAtMs: 10000, lifetimeMs: 90000), media: .connected(degraded: false)))
+        try await waitUntil { fixture.call.status == .calling(callee: callee, ring: .ringing(sentAt: Date(timeIntervalSince1970: 10), lifetime: .seconds(90)), media: .connected(isDegraded: false)) }
+        #expect(fixture.controller.connection == .calling(callee: callee, ring: .sending))
+        #expect(!fixture.call.audio.isRingbackWanted)
+        fixture.controller.confirmRemoteRinging()
+        fixture.controller.confirmRemoteRinging()
+        #expect(fixture.call.audio.isRingbackWanted)
         try await waitUntil { fixture.controller.connection == .calling(callee: callee, ring: .ringing(sentAt: Date(timeIntervalSince1970: 10), lifetime: .seconds(90))) }
         #expect(fixture.call.ringEventID == "$direct")
         #expect(fixture.controller.connectedAt == nil)
@@ -75,6 +81,8 @@ struct CallStatusTests {
         
         fixture.rtcCall.statusSubscription.push(.connected(sinceMs: 20000, degraded: false))
         try await waitUntil { fixture.controller.connection == .connected }
+        fixture.controller.confirmRemoteRinging()
+        #expect(!fixture.call.audio.isRingbackWanted)
         #expect(fixture.controller.connectedAt == Date(timeIntervalSince1970: 20))
         #expect(fixture.call.ringEventID == nil)
         
@@ -280,6 +288,46 @@ struct CallStatusTests {
         #expect(fixture.rtcCall.leaveCount == 0)
     }
     
+    @Test
+    func confirmationBeforeSendAcknowledgementWaitsForTheRing() async throws {
+        let fixture = start(status: .calling(callee: callee, ring: .sending, media: .connecting))
+        fixture.controller.confirmRemoteRinging()
+        #expect(!fixture.call.audio.isRingbackWanted)
+        fixture.rtcCall.statusSubscription.push(.calling(callee: callee, ring: .ringing(eventId: "$direct", sentAtMs: 1000, lifetimeMs: 30000), media: .connecting))
+        try await waitUntil { fixture.call.audio.isRingbackWanted }
+        var endings: [MatrixRTCEndReason] = []
+        fixture.controller.onCallEnding = { endings.append($0) }
+        fixture.controller.hangUp()
+        fixture.controller.hangUp()
+        fixture.controller.confirmRemoteRinging()
+        #expect(!fixture.call.audio.isRingbackWanted)
+        #expect(endings == [.left])
+        try await waitUntil { fixture.controller.connection == .ended(.left) }
+    }
+    
+    @Test
+    func initialSentRingIsSilentAndDeclineWinsOverHangUp() async throws {
+        let fixture = start(status: .calling(callee: callee, ring: .ringing(eventId: "$direct", sentAtMs: 1000, lifetimeMs: 30000), media: .connecting))
+        #expect(!fixture.call.audio.isRingbackWanted)
+        #expect(fixture.controller.connection == .calling(callee: callee, ring: .sending))
+        var endings: [MatrixRTCEndReason] = []
+        fixture.controller.onCallEnding = { endings.append($0) }
+        fixture.rtcCall.statusSubscription.push(.ended(reason: .declined))
+        try await waitUntil { !endings.isEmpty }
+        fixture.controller.hangUp()
+        #expect(endings == [.declined])
+        #expect(!fixture.call.audio.isRingbackWanted)
+    }
+    
+    @Test
+    func waitingLabelUsesTheDeclaredType() {
+        let ring = MatrixRTCRingPhase.ringing(sentAt: .now, lifetime: .seconds(60))
+        #expect(MatrixRTCRingPhase.sending.progressLabel(isAudioCall: true) == "Voice call · Calling…")
+        #expect(MatrixRTCRingPhase.sending.progressLabel(isAudioCall: false) == "Video call · Calling…")
+        #expect(ring.progressLabel(isAudioCall: true) == "Voice call · Ringing…")
+        #expect(ring.progressLabel(isAudioCall: false) == "Video call · Ringing…")
+    }
+    
     // MARK: - Helpers
     
     private let roomID = "!room:example.org"
@@ -375,7 +423,12 @@ struct CallStatusTests {
         let silence = [Float](repeating: 0, count: 48000)
         let audio = CallAudio(soundEffects: CallSoundEffectRenderer(join: [], leave: [], raiseHand: [], declined: silence, timeout: silence))
         let call = MatrixRTCCall(rtcCall: rtcCall, audio: audio, clock: clock)
-        controller.setPreviewState(callData: starting, room: ElementCallFakeRoom(), connection: .joining, rtcCall: call, joiningFormat: format)
+        let isDirect = if case .calling = status {
+            true
+        } else {
+            false
+        }
+        controller.setPreviewState(callData: starting, room: ElementCallFakeRoom(isDirect: isDirect), connection: .joining, rtcCall: call, joiningFormat: format)
         call.start()
         controller.follow(call, roomID: roomID)
         return Fixture(controller: controller, system: system, rtcCall: rtcCall, call: call)

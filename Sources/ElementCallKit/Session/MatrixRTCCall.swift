@@ -109,6 +109,7 @@ public final class MatrixRTCCall {
     
     func stop() {
         isStopped = true
+        isRingingConfirmed = false
         membershipReader?.cancel()
         membershipReader = nil
         for observer in membershipObservers.values {
@@ -236,8 +237,12 @@ public final class MatrixRTCCall {
         MatrixRTCLog.info("Audio released for \(roomID)/\(slotID)")
     }
     
+    @ObservationIgnored package var isRingingConfirmed = false {
+        didSet { audio.setRingback(RingingSoundPolicy.playsRingback(status, confirmed: isRingingConfirmed)) }
+    }
+    
     private func playSounds(for status: MatrixRTCCallStatus) {
-        audio.setRingback(RingingSoundPolicy.playsRingback(status))
+        audio.setRingback(RingingSoundPolicy.playsRingback(status, confirmed: isRingingConfirmed))
         if let sound = RingingSoundPolicy.endSound(status) {
             audio.play(sound)
             endSoundEnds = audio.duration(of: sound).map { elapsed() + $0 }

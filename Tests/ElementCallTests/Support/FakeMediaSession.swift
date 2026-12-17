@@ -18,6 +18,7 @@ import Synchronization
 /// engine is running.
 final class FakeMediaSession: MediaSessionProtocol, @unchecked Sendable {
     private let state = Mutex(State())
+    private let rosters = AsyncStream.makeStream(of: FfiTileRoster.self, bufferingPolicy: .bufferingNewest(1))
     private let events: AsyncStream<FfiCallEvent>
     private let eventsContinuation: AsyncStream<FfiCallEvent>.Continuation
     private let heldPublishKind: FfiStreamKind?
@@ -35,7 +36,11 @@ final class FakeMediaSession: MediaSessionProtocol, @unchecked Sendable {
     }
     
     private struct State {
+        var roster = FfiTileRoster(order: [], detail: [])
+        var participants: [FfiParticipant] = []
+        var participantReads = 0
         var published: [FfiPublishOptions] = []
+        var publishedInterruptions: [FfiCallInterruption] = []
         var localMutes: [(kind: FfiStreamKind, muted: Bool)] = []
         var appliedLocalMutes: [(kind: FfiStreamKind, muted: Bool)] = []
         var heldMute: (kind: FfiStreamKind, muted: Bool)?
@@ -44,6 +49,14 @@ final class FakeMediaSession: MediaSessionProtocol, @unchecked Sendable {
         var constraints: [(stream: FfiStreamRef, constraints: FfiMediaConstraints)] = []
         var pendingPublish: CheckedContinuation<Void, Error>?
         var receivesVideo = true
+    }
+    
+    var publishedInterruptions: [FfiCallInterruption] {
+        state.withLock { $0.publishedInterruptions }
+    }
+    
+    func setInterruption(kind: FfiCallInterruption) {
+        state.withLock { $0.publishedInterruptions.append(kind) }
     }
     
     var published: [FfiPublishOptions] {
@@ -135,6 +148,7 @@ final class FakeMediaSession: MediaSessionProtocol, @unchecked Sendable {
     
     func disconnect() async throws {
         eventsContinuation.finish()
+        rosters.continuation.finish()
     }
     
     func localIdentity() -> String {
@@ -148,12 +162,6 @@ final class FakeMediaSession: MediaSessionProtocol, @unchecked Sendable {
     }
     
     /// Parks like `nextEvent()`, for the same reason.
-    func nextRoster() async -> FfiTileRoster? {
-        try? await Task.sleep(for: .seconds(3600))
-        return nil
-    }
-    
-    /// Parks like `nextEvent()`, for the same reason.
     func nextLocalState() async -> FfiLocalState? {
         try? await Task.sleep(for: .seconds(3600))
         return nil
@@ -163,10 +171,6 @@ final class FakeMediaSession: MediaSessionProtocol, @unchecked Sendable {
     func nextInterruptions() async -> FfiInterruptions? {
         try? await Task.sleep(for: .seconds(3600))
         return nil
-    }
-    
-    func roster() -> FfiTileRoster {
-        FfiTileRoster(order: [], detail: [])
     }
     
     func interruptions() -> FfiInterruptions {
@@ -197,10 +201,6 @@ final class FakeMediaSession: MediaSessionProtocol, @unchecked Sendable {
         state.withLock { $0.detailWindows.append((offset, len, also)) }
     }
     
-    func participants() -> [FfiParticipant] {
-        []
-    }
-    
     func unverifiedParticipants() -> [String] {
         []
     }
@@ -220,5 +220,38 @@ final class FakeMediaSession: MediaSessionProtocol, @unchecked Sendable {
     func unpublish(kind: FfiStreamKind) async throws { }
     func videoStream(memberId: String, kind: FfiStreamKind) -> VideoFrameStream? {
         nil
+    }
+}
+
+extension FakeMediaSession {
+    var participantReads: Int {
+        state.withLock { $0.participantReads }
+    }
+    
+    func setParticipants(_ participants: [FfiParticipant]) {
+        state.withLock { $0.participants = participants }
+    }
+    
+    func participants() -> [FfiParticipant] {
+        state.withLock {
+            $0.participantReads += 1
+            return $0.participants
+        }
+    }
+    
+    func sendRoster(_ tiles: [FfiCallTile]) {
+        let order = tiles.map { FfiTileRef(id: .init(memberId: $0.memberId, kind: $0.kind), userId: $0.userId, hero: $0.hero) }
+        let next = FfiTileRoster(order: order, detail: tiles)
+        state.withLock { $0.roster = next }
+        rosters.continuation.yield(next)
+    }
+    
+    func nextRoster() async -> FfiTileRoster? {
+        var iterator = rosters.stream.makeAsyncIterator()
+        return await iterator.next()
+    }
+    
+    func roster() -> FfiTileRoster {
+        state.withLock { $0.roster }
     }
 }

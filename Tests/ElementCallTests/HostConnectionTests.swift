@@ -270,6 +270,60 @@ struct HostConnectionTests {
     }
     
     @Test
+    func queuedSystemControlsCannotAffectASameRoomReplacement() async throws {
+        let fixture = Fixture(connection: .connected)
+        let replacement = MatrixRTCMediaSession(localMemberID: "replacement", mediaSession: FakeMediaSession(), capturesCamera: false)
+        try await replacement.setCameraEnabled(true)
+        fixture.system.send(.microphoneMuteChanged(isMuted: true))
+        fixture.system.send(.endCallRequested(roomID: fixture.room.roomID))
+        // Activation belongs to the process. It can release a new call's own hold.
+        fixture.system.send(.audioSessionActivated)
+        fixture.controller.setPreviewState(callData: .init(isAudioCall: false, isStartingCall: true),
+                                           room: fixture.room, connection: .connected, call: replacement)
+        fixture.controller.audioSessionDidDeactivate()
+        #expect(replacement.isCameraInterrupted)
+        try await waitUntil { !replacement.isCameraInterrupted }
+        #expect(fixture.controller.connection == .connected)
+        #expect(!replacement.isMicrophoneMuted)
+        #expect(!replacement.hasEnded)
+        fixture.system.send(.microphoneMuteChanged(isMuted: true))
+        try await waitUntil { replacement.isMicrophoneMuted }
+        await fixture.media.disconnect()
+        await replacement.disconnect()
+    }
+    
+    @Test
+    func queuedAudioDeactivationCannotPutARedialOnHold() async throws {
+        let fixture = Fixture(connection: .connected)
+        fixture.controller.isAudioEnabled = false
+        let transport = FakeMediaSession()
+        let replacement = MatrixRTCMediaSession(localMemberID: "replacement", mediaSession: transport,
+                                                capturesCamera: false, capturesMicrophone: false)
+        try await replacement.setCameraEnabled(true)
+        fixture.controller.audioSessionDidActivate()
+        fixture.system.send(.audioSessionDeactivated)
+        fixture.controller.setPreviewState(callData: .init(isAudioCall: false, isStartingCall: true),
+                                           room: fixture.room, connection: .connected)
+        fixture.controller.installMediaSession(replacement)
+        // A later current-generation event proves the queued deactivation has been delivered.
+        fixture.system.send(.microphoneMuteChanged(isMuted: true))
+        try await waitUntil { replacement.isMicrophoneMuted }
+        #expect(fixture.controller.connection == .connected)
+        #expect(!replacement.isCameraInterrupted)
+        #expect(!replacement.hasEnded)
+        #expect(transport.publishedInterruptions == [.normal])
+        
+        fixture.system.send(.audioSessionDeactivated)
+        try await waitUntil { replacement.isCameraInterrupted }
+        #expect(transport.publishedInterruptions == [.normal, .interrupted])
+        fixture.system.send(.audioSessionActivated)
+        try await waitUntil { !replacement.isCameraInterrupted }
+        #expect(transport.publishedInterruptions == [.normal, .interrupted, .resuming, .normal])
+        await fixture.media.disconnect()
+        await replacement.disconnect()
+    }
+    
+    @Test
     func anEndRequestForAnOlderRoomCannotEndTheCurrentRoom() async throws {
         let fixture = Fixture(connection: .connected)
         fixture.system.send(.endCallRequested(roomID: "!older:example.org"))

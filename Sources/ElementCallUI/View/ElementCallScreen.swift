@@ -35,16 +35,9 @@ public struct ElementCallScreen: View {
     }
 }
 
-/// Keeps the capturer's idea of which way up the phone is in step with the interface.
-///
-/// The camera tags what it sends from its rotation coordinator, which follows gravity; the interface
-/// orientation reported here is only its fallback, for the moment before the coordinator has an
-/// angle.
-///
-/// It reads the scene's interface orientation rather than the device's, because that is the
-/// table's input. But it listens for the *device* notification, because the interface orientation
-/// is a property with nothing to subscribe to, and because a half turn from portrait to upside
-/// down changes it while changing no size a layout could have noticed.
+/// The camera normally tags frames with its own horizon-level capture angle. The scene's interface
+/// orientation supplies the fallback, including on a Mac. A half turn changes the orientation
+/// without resizing the view, so listen for device turns and read the scene each time.
 private struct InterfaceOrientationReporter: ViewModifier {
     /// To the controller rather than to the call, which does not exist in the lobby: the camera is
     /// already running there, and its frames have to be the right way up at the hand-over (045 R34).

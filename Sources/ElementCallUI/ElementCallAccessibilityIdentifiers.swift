@@ -89,6 +89,7 @@ public nonisolated enum ElementCallAccessibilityIdentifiers {
     public static let minimizedBar = "\(prefix).minimizedBar"
     public static let roomName = "\(prefix).roomName"
     public static let callState = "\(prefix).callState"
+    public static let peerInterruption = "\(prefix).peerInterruption"
     /// The service interruptions indicator, and the list it opens (034 R35, R36).
     public static let interruptions = "\(prefix).interruptions"
     public static let interruptionsList = "\(prefix).interruptionsList"

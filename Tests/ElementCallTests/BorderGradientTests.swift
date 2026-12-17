@@ -15,6 +15,12 @@ import Testing
 /// one portrait tile cannot tell a wrong angle from a right one; this can.
 @Suite("Tile ring gradient")
 struct BorderGradientTests {
+    @Test("The stock canvas has no host decoration")
+    @MainActor
+    func stockCanvas() {
+        #expect(ElementCallStyle.stock.theme.callBackgroundGradient == nil)
+    }
+    
     /// Where a point falls along the gradient, 0 at the start and 1 at the end, in points.
     private func position(of point: CGPoint, in size: CGSize) -> CGFloat {
         let ends = ElementCallBorderGradient.diagonalEnds(in: size)
