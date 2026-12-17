@@ -8,8 +8,21 @@
 import ElementCallHost
 
 nonisolated struct ElementCallInterruptionNotice {
+    enum Kind: Equatable {
+        case onHold
+        case resuming
+        case unavailable
+    }
+    
     let name: String?
     let status: String
+    let kind: Kind
+    
+    init(name: String?, status: String, kind: Kind = .onHold) {
+        self.name = name
+        self.status = status
+        self.kind = kind
+    }
     
     var message: String {
         guard let name else { return status }
@@ -20,14 +33,28 @@ nonisolated struct ElementCallInterruptionNotice {
 extension ElementCallScreenViewState {
     var interruptionNotice: ElementCallInterruptionNotice? {
         guard connection == .connected, !isOwnMediaReconnecting else { return nil }
+        if isSystemInterrupted {
+            return ElementCallInterruptionNotice(name: nil, status: LetroL10n.onHold, kind: .onHold)
+        }
         for tile in tiles where !tile.isLocal && !tile.isScreenShare {
             if let interruptionNoticeMemberID, tile.memberID != interruptionNoticeMemberID {
                 continue
             }
             guard let status = tile.peerInterruptionLabel else { continue }
-            return ElementCallInterruptionNotice(name: interruptionName(for: tile), status: status)
+            let kind: ElementCallInterruptionNotice.Kind = switch tile.peerInterruption {
+            case .interrupted: .onHold
+            case .resuming: .resuming
+            case .unavailable: .unavailable
+            case nil: .onHold
+            }
+            return ElementCallInterruptionNotice(name: interruptionName(for: tile), status: status, kind: kind)
         }
-        return captureInterruption.map { ElementCallInterruptionNotice(name: nil, status: $0) }
+        return captureInterruption.map { status in
+            let kind: ElementCallInterruptionNotice.Kind = status == LetroL10n.onHold
+                ? .onHold
+                : status == LetroL10n.captureResuming ? .resuming : .unavailable
+            return ElementCallInterruptionNotice(name: nil, status: status, kind: kind)
+        }
     }
     
     private func interruptionName(for tile: ElementCallTile) -> String? {

@@ -467,7 +467,9 @@ public final class ElementCallController {
             guard let self else { return AnyView(Color.black) }
             return AnyView(ElementCallPictureInPicturePlaceholder(profile: memberID.flatMap { self.profile(forMemberID: $0) },
                                                                   fallbackName: room.displayName,
-                                                                  style: style))
+                                                                  style: style,
+                                                                  call: self.call,
+                                                                  memberID: memberID))
         }
         
         followSignalling()

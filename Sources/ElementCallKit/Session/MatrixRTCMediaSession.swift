@@ -83,7 +83,7 @@ public final class MatrixRTCMediaSession {
     public private(set) var frameEncryption: [String: MatrixRTCFrameEncryptionState] = [:]
     public private(set) var isMicrophoneMuted = false
     public private(set) var isCameraEnabled = false
-    private var isSystemInterrupted = false
+    public private(set) var isSystemInterrupted = false
     @ObservationIgnored private var reportedInterruption: FfiCallInterruption?
     @ObservationIgnored private var captureDeadlines: [MediaRestart.Source: Task<Void, Never>] = [:]
     private var isCameraCaptureInterrupted = false
@@ -349,6 +349,7 @@ public final class MatrixRTCMediaSession {
     private func reportInterruption(_ kind: FfiCallInterruption) {
         guard !hasEnded, kind != reportedInterruption else { return }
         reportedInterruption = kind
+        MatrixRTCLog.info("Call interruption publish: \(kind)")
         // The core owns the publisher, grant and write order, including reconnects.
         mediaSession.setInterruption(kind: kind)
     }
@@ -419,6 +420,7 @@ public final class MatrixRTCMediaSession {
             return
         }
         isSystemInterrupted = interrupted
+        MatrixRTCLog.info("Call system interruption changed: \(interrupted)")
         microphone.setMuted(isMicrophoneSuppressed)
         if capturesCamera, cameraTrack != nil {
             camera.setSuspended(interrupted)
@@ -1174,6 +1176,9 @@ public final class MatrixRTCMediaSession {
         guard mapped != tiles else { return }
         if mapped.order.map(\.id) != tiles.order.map(\.id) {
             MatrixRTCLog.info("Tiles (\(mapped.order.count)): \(mapped.order.map { "\($0.id.memberID)/\($0.id.kind)\($0.isHero ? " hero" : "")" })")
+        }
+        if mapped.detail.values.compactMap(\.peerInterruption) != tiles.detail.values.compactMap(\.peerInterruption) {
+            MatrixRTCLog.info("Peer interruptions changed: \(mapped.detail.values.compactMap(\.peerInterruption))")
         }
         tiles = mapped
         reconcilePlayback()

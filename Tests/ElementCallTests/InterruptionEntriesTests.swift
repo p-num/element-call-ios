@@ -27,8 +27,13 @@ struct InterruptionEntriesTests {
         #expect(state.captureInterruption == LetroL10n.microphoneInterrupted)
         state.updateCaptureInterruption(microphone: .unavailable, camera: .unavailable)
         #expect(state.captureInterruption == LetroL10n.captureInterrupted)
-        state.updateCaptureInterruption(microphone: .ready, camera: .ready)
+        state.updateCaptureInterruption(isSystemInterrupted: true, microphone: .ready, camera: .ready)
+        #expect(state.captureInterruption == LetroL10n.onHold)
+        #expect(state.interruptionNotice?.name == nil)
+        #expect(state.interruptionNotice?.status == LetroL10n.onHold)
+        state.updateCaptureInterruption(isSystemInterrupted: false, microphone: .ready, camera: .ready)
         #expect(state.captureInterruption == nil)
+        #expect(state.interruptionNotice == nil)
     }
     
     @Test

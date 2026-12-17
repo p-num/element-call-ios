@@ -179,6 +179,7 @@ public nonisolated struct ElementCallScreenViewState: Equatable, Sendable {
     /// Our own media server is being reconnected, so a share could not start (034 R15).
     public var isOwnMediaReconnecting = false
     /// Device capture can be interrupted while RTC transport is healthy.
+    var isSystemInterrupted = false
     var captureInterruption: String?
     /// What the service interruptions list shows, at most one entry per kind; empty when nothing is
     /// interrupted, which is when the indicator goes (034 R35).

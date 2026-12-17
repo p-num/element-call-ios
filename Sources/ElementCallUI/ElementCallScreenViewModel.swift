@@ -217,9 +217,17 @@ public final class ElementCallScreenContext {
 }
 
 extension ElementCallScreenViewState {
-    mutating func updateCaptureInterruption(microphone: MatrixRTCMediaRecoveryState, camera: MatrixRTCMediaRecoveryState) {
+    mutating func updateCaptureInterruption(isSystemInterrupted: Bool = false,
+                                            microphone: MatrixRTCMediaRecoveryState,
+                                            camera: MatrixRTCMediaRecoveryState) {
         guard connection == .connected, !isOwnMediaReconnecting else {
+            self.isSystemInterrupted = false
             captureInterruption = nil
+            return
+        }
+        self.isSystemInterrupted = isSystemInterrupted
+        if isSystemInterrupted {
+            captureInterruption = LetroL10n.onHold
             return
         }
         // A failed source stays visible while the other one retries.
@@ -480,7 +488,8 @@ public final class ElementCallScreenViewModel {
         state.interruptionNoticeMemberID = controller.call?.tiles.interruptionNoticeMemberID
         // Above the guard as well: the server entry is the one that exists before media does.
         state.interruptions = controller.interruptions
-        state.updateCaptureInterruption(microphone: controller.call?.microphoneRecovery ?? .ready,
+        state.updateCaptureInterruption(isSystemInterrupted: controller.call?.isSystemInterrupted == true,
+                                        microphone: controller.call?.microphoneRecovery ?? .ready,
                                         camera: controller.call?.cameraRecovery ?? .ready)
         
         if let message = controller.errorMessage {

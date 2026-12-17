@@ -177,14 +177,35 @@ struct ElementCallTileView: View, Equatable {
                     let besideHand = atTop && tile.handPosition != nil && !isHandInNamePill
                     let atBottom = showsPeerStatusBelowHand
                     let shortTile = appearance == .floating && geometry.size.height <= 110
-                    badge {
+                    let iconName = switch tile.peerInterruption {
+                    case .interrupted: "pause.circle.fill"
+                    case .resuming: "arrow.clockwise.circle.fill"
+                    case .unavailable: "exclamationmark.triangle.fill"
+                    case nil: "pause.circle.fill"
+                    }
+                    let accent: Color = tile.peerInterruption == .unavailable
+                        ? Color(red: 0.94, green: 0.27, blue: 0.27)
+                        : Color(red: 0.96, green: 0.62, blue: 0.04)
+                    HStack(spacing: shortTile ? 4 : 6) {
+                        Image(systemName: iconName)
+                            .font(shortTile ? .caption2.weight(.semibold) : .subheadline.weight(.semibold))
+                            .foregroundStyle(accent)
+                            .accessibilityHidden(true)
                         Text(message)
                             .font(shortTile ? .caption2.weight(.semibold) : style.theme.bodySMSemibold)
+                            .foregroundStyle(.white)
                             .multilineTextAlignment(.center)
                             .lineLimit(2)
                             .minimumScaleFactor(0.7)
                             .accessibilityIdentifier(ElementCallAccessibilityIdentifiers.peerInterruption)
                     }
+                    .padding(.horizontal, shortTile ? 7 : 11)
+                    .padding(.vertical, shortTile ? 4 : 6)
+                    .background(Color(red: 0.08, green: 0.09, blue: 0.12).opacity(0.92), in: Capsule())
+                    .overlay {
+                        Capsule().strokeBorder(accent, lineWidth: 1.25)
+                    }
+                    .shadow(color: .black.opacity(0.35), radius: 6, y: 2)
                     .padding(4)
                     .padding(.leading, besideHand && !atBottom ? 60 : 0)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: atBottom ? .bottom : atTop ? .top : .center)

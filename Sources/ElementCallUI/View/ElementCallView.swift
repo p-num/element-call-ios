@@ -256,28 +256,47 @@ struct ElementCallView: View {
     
     private func interruptionBanner(_ notice: ElementCallInterruptionNotice) -> some View {
         let message = notice.message
-        return Group {
-            if let name = notice.name {
-                ViewThatFits(in: .horizontal) {
-                    Text(message)
-                        .fixedSize(horizontal: true, vertical: false)
-                    VStack(spacing: 2) {
-                        Text(name)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        Text(notice.status)
+        let accent: Color = notice.kind == .unavailable
+            ? Color(red: 0.94, green: 0.27, blue: 0.27)
+            : Color(red: 0.96, green: 0.62, blue: 0.04)
+        let iconName = switch notice.kind {
+        case .onHold: "pause.circle.fill"
+        case .resuming: "arrow.clockwise.circle.fill"
+        case .unavailable: "exclamationmark.triangle.fill"
+        }
+        return HStack(spacing: 10) {
+            Image(systemName: iconName)
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundStyle(accent)
+                .accessibilityHidden(true)
+            Group {
+                if let name = notice.name {
+                    ViewThatFits(in: .horizontal) {
+                        Text(message)
+                            .fixedSize(horizontal: true, vertical: false)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(name)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Text(notice.status)
+                        }
                     }
+                } else {
+                    Text(message)
                 }
-            } else {
-                Text(message)
             }
         }
-        .font(style.theme.bodySMSemibold)
-        .foregroundStyle(style.theme.textPrimary)
-        .multilineTextAlignment(.center)
+        .font(style.theme.bodyLGSemibold)
+        .foregroundStyle(.white)
+        .multilineTextAlignment(.leading)
         .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .background(style.theme.bgSubtleSecondary, in: RoundedRectangle(cornerRadius: 16))
+        .padding(.vertical, 12)
+        .background(Color(red: 0.08, green: 0.09, blue: 0.12).opacity(0.94), in: RoundedRectangle(cornerRadius: 18))
+        .overlay {
+            RoundedRectangle(cornerRadius: 18)
+                .strokeBorder(accent, lineWidth: 1.5)
+        }
+        .shadow(color: .black.opacity(0.42), radius: 12, y: 4)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(message))
         .padding(.horizontal, 16)
