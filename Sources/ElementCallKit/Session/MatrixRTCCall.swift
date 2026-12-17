@@ -42,7 +42,7 @@ public final class MatrixRTCCall {
     /// Where the call is, as the core sees it. In a DM it is also how the call ends without us: the
     /// core leaves by itself on a decline, a ring nobody answered or the other side hanging up.
     public private(set) var status: MatrixRTCCallStatus
-    /// Identifies the direct-call notification only while this participation is ringing.
+    /// The ringing notification's ID when supplied by the core.
     public private(set) var ringEventID: String?
     /// Every change of ``status``, starting after the value it had at the join.
     public let statusUpdates: AsyncStream<MatrixRTCCallStatus>
@@ -161,8 +161,8 @@ public final class MatrixRTCCall {
         }
         let ffiSession: MediaSession
         do {
-            ffiSession = try await connectMediaSession(call: rtcCall, config: MediaSessionConfig(sfuFallback: isSFUFallbackEnabled,
-                                                                                                 allowLivekitGetToken: allowsLiveKitGetToken))
+            let config = MatrixRTCBindings.mediaConfig(sfuFallback: isSFUFallbackEnabled, allowsLiveKitGetToken: allowsLiveKitGetToken)
+            ffiSession = try await connectMediaSession(call: rtcCall, config: config)
         } catch {
             MatrixRTCLog.warning("Failed to connect media for \(roomID)/\(slotID): \(error)")
             throw MatrixRTCError.media("\(error)")
@@ -329,7 +329,7 @@ public final class MatrixRTCCall {
 
 private nonisolated extension FfiCallStatus {
     var ringEventID: String? {
-        guard case .calling(_, .ringing(let eventID, _, _), _) = self else { return nil }
-        return eventID
+        guard case .calling(_, let phase, _) = self else { return nil }
+        return phase.notification?.eventID
     }
 }

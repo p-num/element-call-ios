@@ -67,7 +67,7 @@ private nonisolated extension MatrixRTCRingPhase {
         case .sending:
             .sending
         case .ringing(let sentAt, let lifetime):
-            .ringing(eventId: "$scripted", sentAtMs: sentAt.milliseconds, lifetimeMs: UInt64(lifetime / .milliseconds(1)))
+            .scriptedRing(eventID: "$scripted", sentAtMs: sentAt.milliseconds, lifetimeMs: UInt64(lifetime / .milliseconds(1)))
         }
     }
 }

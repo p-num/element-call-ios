@@ -89,11 +89,10 @@ nonisolated extension MatrixRTCCallStatus {
 
 nonisolated extension MatrixRTCRingPhase {
     init(_ phase: FfiRingPhase) {
-        switch phase {
-        case .sending:
+        if let notification = phase.notification {
+            self = .ringing(sentAt: Date(milliseconds: notification.sentAt), lifetime: .milliseconds(notification.lifetime))
+        } else {
             self = .sending
-        case .ringing(_, let sentAt, let lifetime):
-            self = .ringing(sentAt: Date(milliseconds: sentAt), lifetime: .milliseconds(lifetime))
         }
     }
 }
@@ -360,7 +359,7 @@ nonisolated extension MatrixRTCReceiveStats {
                   framesDropped: stats.framesDropped,
                   totalSamplesReceived: stats.totalSamplesReceived,
                   concealedSamples: stats.concealedSamples,
-                  codec: stats.codec)
+                  codec: MatrixRTCBindings.codec(stats))
     }
 }
 

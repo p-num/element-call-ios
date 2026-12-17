@@ -975,7 +975,7 @@ public final class MatrixRTCMediaSession {
         mediaRequests.async {
             mediaSession.setConstraints(memberId: memberID,
                                         kind: kind.ffi,
-                                        constraints: FfiMediaConstraints(enabled: constraints.isEnabled, visible: constraints.isVisible, detail: detail))
+                                        constraints: MatrixRTCBindings.constraints(enabled: constraints.isEnabled, visible: constraints.isVisible, detail: detail))
         }
     }
     

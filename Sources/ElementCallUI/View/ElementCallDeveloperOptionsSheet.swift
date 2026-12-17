@@ -55,14 +55,16 @@ struct ElementCallDeveloperOptionsSheet: View {
                     context.send(viewAction: .setVideoCodec($0))
                 }
             }
-            // Literals, as on Android: the core marks the option temporary, so its text stays out
-            // of Localazy and goes with it rather than leaving keys behind to be translated.
-            ElementCallSettingsSection {
-                ElementCallSettingsToggle(title: "Use CS-API get_token auth",
-                                          description: "Take the LiveKit token from your homeserver’s get_token when your transport offers it, and /sfu/get otherwise. Takes effect the next time you join a call.",
-                                          isOn: context.viewState.allowsLiveKitGetToken,
-                                          identifier: ElementCallAccessibilityIdentifiers.developerOptionsLiveKitGetToken) {
-                    context.send(viewAction: .setAllowsLiveKitGetToken($0))
+            if MatrixRTCBindings.supportsLiveKitGetToken {
+                // Literals, as on Android: the core marks the option temporary, so its text stays out
+                // of Localazy and goes with it rather than leaving keys behind to be translated.
+                ElementCallSettingsSection {
+                    ElementCallSettingsToggle(title: "Use CS-API get_token auth",
+                                              description: "Take the LiveKit token from your homeserver’s get_token when your transport offers it, and /sfu/get otherwise. Takes effect the next time you join a call.",
+                                              isOn: context.viewState.allowsLiveKitGetToken,
+                                              identifier: ElementCallAccessibilityIdentifiers.developerOptionsLiveKitGetToken) {
+                        context.send(viewAction: .setAllowsLiveKitGetToken($0))
+                    }
                 }
             }
         }
