@@ -873,7 +873,7 @@ public final class MatrixRTCMediaSession {
             }, onIdle: { [weak self] in
                 // Recheck after the hop. A surface may have returned, or the stage may have
                 // disabled the stream. A late pause would subscribe it again.
-                Task { @MainActor in
+                Task { @MainActor [weak self] in
                     guard let self, !hasEnded, let tile = key.tileID,
                           !releasedVideoStreams.contains(tile), videoSources[key]?.isIdle == true else { return }
                     setVideoConstraints(.init(isVisible: false, pixelSize: nil), memberID: memberID, kind: kind)
