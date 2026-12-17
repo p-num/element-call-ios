@@ -194,6 +194,11 @@ public final class MatrixRTCRoom: MatrixRTCRoomProtocol {
         return updates
     }
     
+    /// Preserve the argument order used by existing Letro callers with an explicit membership intent.
+    public func joinCall(intent: MatrixRTCCallIntent?, kind: MatrixRTCCallKind) async throws -> MatrixRTCCall {
+        try await joinCall(kind: kind, intent: intent)
+    }
+    
     /// Joins the room's call. No slot is named: the core joins the room-wide one, and picks the
     /// transport from what the homeserver advertises, failing the join when it advertises none.
     ///

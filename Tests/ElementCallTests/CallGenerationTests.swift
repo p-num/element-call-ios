@@ -346,6 +346,22 @@ struct CallGenerationTests {
     }
     
     @Test
+    func callersPassingIntentFirstKeepTheirQuietAudioMembership() async throws {
+        let matrixRoom = HeldBackend()
+        let client = MatrixRTCClient(backend: matrixRoom)
+        let room = try await client.room(roomID: "!quiet:example.org", format: .roomState)
+        let call = try await room.joinCall(intent: .audio, kind: .group(notify: nil))
+        let memberships = matrixRoom.memberPublications
+        let departure = await call.leave()
+        await room.shutdown()
+        
+        #expect(departure == .confirmed)
+        let membership = try decode(#require(memberships.first))
+        #expect(membership["m.call.intent"] as? String == "audio")
+        #expect(matrixRoom.notifications.isEmpty)
+    }
+    
+    @Test
     func callersOmittingTheNewIntentStillUseTheirNotificationIntent() async throws {
         let matrixRoom = HeldBackend()
         let client = MatrixRTCClient(backend: matrixRoom)

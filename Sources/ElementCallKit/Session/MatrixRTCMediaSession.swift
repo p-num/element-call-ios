@@ -881,10 +881,9 @@ public final class MatrixRTCMediaSession {
             return source
         }()
         source.attach(slot)
-        // A tile only attaches once it is on screen, so whatever the stage last decided about this
-        // stream is out of date the moment we get here: drop the release before asking for it, or
-        // the diff below would immediately take it away again.
-        if let tile = key.tileID {
+        // A stage tile is visible again. A Picture in Picture slot only borrows the stream
+        // until it detaches, so preserve the stage's release for that case.
+        if !isOutsideStage, let tile = key.tileID {
             releasedVideoStreams.remove(tile)
             stageVisibility.released.remove(tile)
         }
