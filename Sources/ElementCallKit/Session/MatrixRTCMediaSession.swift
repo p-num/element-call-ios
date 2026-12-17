@@ -871,8 +871,13 @@ public final class MatrixRTCMediaSession {
             let source = RemoteVideoSource(label: "\(memberID)/\(kind)", open: {
                 mediaSession.videoStream(memberId: memberID, kind: kind.ffi).map(VideoFrameStreamBox.init)
             }, onIdle: { [weak self] in
-                // Nobody draws it any more: stop asking the SFU for it.
-                Task { @MainActor in self?.setVideoConstraints(.init(isVisible: false, pixelSize: nil), memberID: memberID, kind: kind) }
+                // Recheck after the hop. A surface may have returned, or the stage may have
+                // disabled the stream. A late pause would subscribe it again.
+                Task { @MainActor in
+                    guard let self, !hasEnded, let tile = key.tileID,
+                          !releasedVideoStreams.contains(tile), videoSources[key]?.isIdle == true else { return }
+                    setVideoConstraints(.init(isVisible: false, pixelSize: nil), memberID: memberID, kind: kind)
+                }
             }, clock: clock)
             source.onVideoInfo = { [weak self] info in
                 Task { @MainActor in self?.videoInfos[key] = info }

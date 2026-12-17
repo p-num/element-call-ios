@@ -154,7 +154,7 @@ struct DetailWindowTests {
     
     @Test
     func pictureInPictureReturnsAPreviouslyReleasedStreamToTheStage() async throws {
-        let player = try await player("0s B\n5s tick")
+        let player = try await player("0s B\n2s tick\n5s tick")
         let window = VideoFrameSlot()
         player.call.setVideoVisibility(paused: [], released: [a("B")])
         await player.settle()
@@ -165,6 +165,8 @@ struct DetailWindowTests {
         player.call.detachVideo(window, memberID: a("B").memberID, isOutsideStage: true)
         await player.settle()
         #expect(player.session.lastConstraints(for: stream("B"))?.isVisible == false)
+        _ = await player.step()
+        #expect(player.session.lastConstraints(for: stream("B"))?.isEnabled == true)
         _ = await player.step()
         #expect(player.session.lastConstraints(for: stream("B"))?.isEnabled == false)
         await player.call.disconnect()
