@@ -67,22 +67,25 @@ public nonisolated enum CallAudioSessionConfigurator {
         try AVAudioSession.sharedInstance().setActive(true, options: [])
     }
     
-    /// Off-main-thread activation for async call lifecycle paths so iOS does not warn about
-    /// synchronous AVAudioSession IPC on the main thread.
-    public static func activateAsync() async throws {
-        try await Task.detached(priority: .userInitiated) {
-            try activate()
-        }.value
+    /// Use the same generation when the call releases the session.
+    public static func activateAsync(_ generation: CallAudioSessionGeneration) async throws {
+        try await selfManagedSession.activate(generation)
     }
     
     public static func deactivate() {
         try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
     }
     
-    public static func deactivateAsync() async {
-        await Task.detached(priority: .userInitiated) {
+    public static func deactivateAsync(_ generation: CallAudioSessionGeneration) async {
+        await selfManagedSession.deactivate(generation)
+    }
+    
+    private static let selfManagedSession = SelfManagedAudioSession { active in
+        if active {
+            try activate()
+        } else {
             deactivate()
-        }.value
+        }
     }
     
     /// Speaker vs. whatever the system would pick (earpiece, headset, Bluetooth).

@@ -515,7 +515,7 @@ public nonisolated enum MatrixRTCRingPhase: Sendable, Hashable {
     /// Being sent: we are calling, without a ringback yet.
     case sending
     /// Out, and the callee's phone rings until `sentAt + lifetime`.
-    case ringing(sentAt: Date, lifetime: Duration)
+    case ringing(eventID: String, sentAt: Date, lifetime: Duration)
 }
 
 public nonisolated enum MatrixRTCMediaPhase: Sendable, Hashable {

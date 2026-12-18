@@ -18,8 +18,7 @@ let package = Package(
         .library(name: "ElementCallUI", targets: ["ElementCallUI"])
     ],
     dependencies: [
-        .package(url: "https://git.postnumber.com/letro/letro-rust-rtc", revision: "36e929ad04123f73cdac0863760e04fe5a480c20"),
-        // .package(path: "../letro-rust-rtc"),
+        .package(url: "https://git.postnumber.com/letro/letro-rust-rtc", exact: "0.5.0-rc.11-letro.5"),
         // The design *tokens*, not the Compound component library. Tokens are static values in
         // their own small package, so depending on them is safe. Compound itself is not, because its
         // colours live on a shared instance a host re-brands at runtime: a second copy linked in
