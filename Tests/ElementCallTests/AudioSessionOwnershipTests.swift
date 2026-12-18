@@ -6,6 +6,7 @@
 //
 
 @testable import ElementCallKit
+import Synchronization
 import Testing
 
 nonisolated struct AudioSessionOwnershipTests {
@@ -17,5 +18,38 @@ nonisolated struct AudioSessionOwnershipTests {
     @Test
     func theSimulatorOwnsItsOwnAudioSession() {
         #expect(CallAudioSessionConfigurator.isSelfActivating)
+    }
+    
+    @Test("Releasing a previous call cannot silence its replacement")
+    @MainActor
+    func staleRelease() async throws {
+        let changes = Mutex<[Bool]>([])
+        let audio = SelfManagedAudioSession { active in changes.withLock { $0.append(active) } }
+        let first = CallAudioSessionGeneration()
+        let next = CallAudioSessionGeneration()
+        
+        try await audio.activate(first)
+        try await audio.activate(next)
+        await audio.deactivate(first)
+        #expect(changes.withLock { $0 } == [true, true])
+        await audio.deactivate(next)
+        await audio.deactivate(next)
+        #expect(changes.withLock { $0 } == [true, true, false])
+    }
+    
+    @Test("An activation arriving after its teardown cannot reopen the session")
+    @MainActor
+    func releaseBeforeActivation() async throws {
+        let changes = Mutex<[Bool]>([])
+        let audio = SelfManagedAudioSession { active in changes.withLock { $0.append(active) } }
+        let first = CallAudioSessionGeneration()
+        let next = CallAudioSessionGeneration()
+        
+        await audio.deactivate(first)
+        try await audio.activate(first)
+        #expect(changes.withLock { $0.isEmpty })
+        try await audio.activate(next)
+        await audio.deactivate(next)
+        #expect(changes.withLock { $0 } == [true, false])
     }
 }

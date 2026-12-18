@@ -234,6 +234,7 @@ struct CallSettingsTests {
     private func scriptJoin(_ controller: ElementCallController) -> MatrixRTCMediaSession {
         let scripted = MatrixRTCScriptedCall(roomID: room.roomID, status: .connected(since: .now, isDegraded: false))
         let player = MatrixRTCScenarioPlayer(scenario: MatrixRTCScenario(name: "settings", frames: []))
+        controller.isAudioEnabled = false
         controller.scriptedJoin = { (scripted.call, player.call) }
         return player.call
     }

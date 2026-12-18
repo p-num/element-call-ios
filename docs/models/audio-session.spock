@@ -1,0 +1,60 @@
+// Each call reserves its ticket before crossing executors. Either operation
+// may reach the audio actor first. Call two supersedes call one.
+const GUARDED: Bool;
+type Call = 1..=2;
+struct State {
+    started: Int,
+    activated: Set<Call>,
+    ended: Set<Call>,
+    generation: Int,
+    audible: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State { started: 0, activated: {}, ended: {}, generation: 0, audible: false }
+    }
+
+    action start(self) -> State {
+        require self.started < 2;
+        Self { ..self, started: self.started + 1 }
+    }
+
+    action activate(self, c: Call) -> State {
+        require c <= self.started && !(c in self.activated);
+        let s = Self { ..self, activated: self.activated | {c} };
+        if c > self.generation { Self { ..s, generation: c, audible: true } } else { s }
+    }
+
+    action end(self, c: Call) -> State {
+        require c <= self.started && !(c in self.ended);
+        let s = Self { ..self, ended: self.ended | {c} };
+        if !GUARDED || c >= self.generation { Self { ..s, generation: c, audible: false } } else { s }
+    }
+
+    action next(self) -> State {
+        any { self.start(), any c: Call { any { self.activate(c), self.end(c) } } }
+    }
+
+    fn replacementKeepsAudio(self) -> Bool {
+        (2 in self.activated && !(2 in self.ended)) ==> self.audible
+    }
+
+    fn endedStaysSilent(self) -> Bool {
+        (self.generation in self.ended) ==> !self.audible
+    }
+}
+
+model ordered {
+    const GUARDED = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::replacementKeepsAudio, State::endedStaysSilent];
+    deadlock = false;
+}
+
+model staleDeactivation {
+    ..ordered;
+    const GUARDED = false;
+    expect = invariant(State::replacementKeepsAudio);
+}

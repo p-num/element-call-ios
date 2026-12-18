@@ -12,7 +12,7 @@ import Testing
 /// Which status sounds like what, spec 030 R23 and R25.
 nonisolated struct RingingSoundPolicyTests {
     private let ringing = MatrixRTCCallStatus.calling(callee: "@bob:example.org",
-                                                      ring: .ringing(sentAt: .now, lifetime: .seconds(90)),
+                                                      ring: .ringing(eventID: "$invite", sentAt: .now, lifetime: .seconds(90)),
                                                       media: .connecting)
     
     @Test

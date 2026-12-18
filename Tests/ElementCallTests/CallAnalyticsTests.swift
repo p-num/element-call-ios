@@ -77,7 +77,7 @@ struct CallAnalyticsTests {
         try await fixture.waitForThePublish()
         #expect(fixture.outcomes.isEmpty)
         
-        scripted.report(.calling(callee: Self.callee, ring: .ringing(sentAt: .now, lifetime: .seconds(60)), media: .connected(isDegraded: false)))
+        scripted.report(.calling(callee: Self.callee, ring: .ringing(eventID: "$invite", sentAt: .now, lifetime: .seconds(60)), media: .connected(isDegraded: false)))
         try await fixture.waitForOutcome()
         #expect(fixture.outcomes == [.connected])
         
@@ -94,7 +94,7 @@ struct CallAnalyticsTests {
     @Test
     func receiptBeforeTheJoinOnlyAppliesToThisDirectStart() async throws {
         let fixture = Fixture(isDirect: true)
-        let ring = MatrixRTCRingPhase.ringing(sentAt: Date(timeIntervalSince1970: 10), lifetime: .seconds(60))
+        let ring = MatrixRTCRingPhase.ringing(eventID: "$invite", sentAt: Date(timeIntervalSince1970: 10), lifetime: .seconds(60))
         let scripted = fixture.scriptJoin(status: .calling(callee: Self.callee, ring: ring, media: .connecting))
         fixture.start(voiceCall)
         fixture.controller.confirmRemoteRinging()

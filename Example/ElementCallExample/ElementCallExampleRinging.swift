@@ -51,7 +51,7 @@ struct ElementCallExampleRinging {
         guard !Task.isCancelled else { return }
         playback.timeline = (1, 2, "ringing; \(outcome) at \(Self.outcomeAt.seconds) s")
         scripted.report(.calling(callee: Self.callee,
-                                 ring: .ringing(sentAt: .now, lifetime: Self.outcomeAt - Self.ringOut),
+                                 ring: .ringing(eventID: "$invite", sentAt: .now, lifetime: Self.outcomeAt - Self.ringOut),
                                  media: .connected(isDegraded: false)))
         try? await Task.sleep(for: Self.outcomeAt - Self.ringOut)
         guard !Task.isCancelled else { return }
