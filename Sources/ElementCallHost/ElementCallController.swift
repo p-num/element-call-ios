@@ -16,6 +16,11 @@ import Synchronization
 
 public nonisolated enum ElementCallConnection: Equatable, Sendable {
     case idle
+    /// A group call opened on the lobby: our camera preview, the controls and the call's count, and
+    /// nothing reaching the room until ``ElementCallController/join()`` (045). Counts as in a call:
+    /// a second ``ElementCallController/startCall(_:room:)`` is refused, and a host that hangs up
+    /// to start another call closes the lobby (R48).
+    case lobby
     case joining
     case connectingMedia
     /// A DM call ringing `callee`, a user ID; not connected until they answer.
@@ -115,7 +120,7 @@ public nonisolated enum ElementCallControllerAction: Sendable {
 @MainActor
 public final class ElementCallController {
     public private(set) var callData: ElementCallData?
-    public private(set) var connection: ElementCallConnection = .idle
+    public internal(set) var connection: ElementCallConnection = .idle
     public private(set) var connectedAt: Date?
     /// Runs once, while the final roster and any failure are still available.
     @ObservationIgnored public var onCallEnding: ((MatrixRTCEndReason) -> Void)?
@@ -140,6 +145,9 @@ public final class ElementCallController {
     /// The codec the next join publishes video with, from ``preferences``; set with
     /// ``setVideoCodec(_:)`` (043 R16a).
     public private(set) var videoCodec: MatrixRTCVideoCodec
+    /// Whether the next join may take its LiveKit token from the homeserver's `get_token`, from
+    /// ``preferences``; set with ``setAllowsLiveKitGetToken(_:)`` (spec 049).
+    public private(set) var allowsLiveKitGetToken: Bool
     /// How loud the call's sound effects play, from ``preferences``; set with
     /// ``setSoundEffectsVolume(_:)``.
     public private(set) var soundEffectsVolume: Float
@@ -196,10 +204,10 @@ public final class ElementCallController {
     @ObservationIgnored var isAudioEnabled = true
     @ObservationIgnored private var interruptionsTask: Task<Void, Never>?
     /// The format the join under way was made in, for what its failure says (043 R18).
-    @ObservationIgnored private var joiningFormat: MatrixRTCMembershipFormat?
+    @ObservationIgnored var joiningFormat: MatrixRTCMembershipFormat?
     /// Whether the attempt's room is a DM, read once at its start: the join rings or not from this,
     /// and the analytics report the same value (044 R25, C10).
-    @ObservationIgnored private var joiningIsDirect = false
+    @ObservationIgnored var joiningIsDirect = false
     /// The call's analytics, one attempt at a time (044).
     @ObservationIgnored let reporter: ElementCallAnalyticsReporter
     @ObservationIgnored private(set) var interruptionHoldTask: Task<Void, Never>?
@@ -222,28 +230,84 @@ public final class ElementCallController {
     /// `.joining` onwards -- it is drawn whenever the screen is maximized, with no gate on the
     /// connection -- so a tap on mute or camera arrives before `call` does. Those taps used to be
     /// dropped: the button snapped back on the next refresh and the microphone went up unmuted.
-    private var pendingMicrophoneMuted = false
-    private var pendingCameraEnabled = false
+    var pendingMicrophoneMuted = false
+    var pendingCameraEnabled = false
     private var isMediaPublicationReady = false
     private var cameraPermissionRequestID = UUID()
     /// Whether the user has turned the camera on or off since the call started. Their choice wins
-    /// over the voice or video intent the join settles on.
-    private var isCameraChosenByUser = false
+    /// over the voice or video intent the join settles on (045 C24).
+    var isCameraChosenByUser = false
     /// The microphone's dialog is open: a camera tap only records its intent, and `publishMedia`
     /// asks afterwards, so the two dialogs never stack (042 R2).
-    private var isAwaitingMicrophone = false
+    var isAwaitingMicrophone = false
     /// A tap on the camera while it is refused, which the screen explains with a way to the app's
     /// settings (042 R11). The view model clears it once shown, as it does ``errorMessage``.
     public var isCameraRefusalNoticePending = false
+    /// A tap on the lobby's microphone or Join while the microphone is refused: the screen says it is
+    /// needed, with the app's settings (045 R27). Nothing about the refusal shows before the tap.
+    public var isMicrophoneRefusalNoticePending = false
+    /// The permissions as last read, for the lobby's controls to look unavailable (045 R27, R28).
+    /// Read again whenever the user comes back to the app (R29).
+    public internal(set) var isMicrophonePermissionRefused = false
+    public internal(set) var isCameraPermissionRefused = false
+    
+    /// Voice or video, settled once per attempt by the core's order: the host's intent, else the one
+    /// the call's members agree on, else video (045 R17). In a lobby while it loads; when the lobby
+    /// is skipped, at once from the host's intent, else after the room opens. Nil until then.
+    public internal(set) var settledIntent: MatrixRTCCallIntent?
+    /// The camera, owned for the attempt rather than by the media session, so a lobby's preview is
+    /// the call's camera without a restart (045 R49). Our tile draws its frames in every phase.
+    public internal(set) var localCamera: MatrixRTCLocalCamera?
+    /// Ours, for our own tile before the core reports it, in the lobby and while joining (045 C5).
+    public var ownUserID: String {
+        backend.userID
+    }
+    
+    /// The lobby while the call is ``ElementCallConnection/lobby``; nil otherwise.
+    var lobby: ElementCallLobby?
+    /// Whether the attempt opened on a lobby, which it keeps after Join (045 C5, R46).
+    public internal(set) var isOpenedOnLobby = false
+    /// The label shown when Join was tapped, which decides the notification (045 R21, R57).
+    @ObservationIgnored var joinedLobbyLabel: ElementCallLobbyJoinLabel?
+    /// Whether the system call has been claimed, so a mute is only told to a call that exists and an
+    /// end only ends one that does (045 R46).
+    @ObservationIgnored var isSystemCallClaimed = false
+    /// From the media session's creation until our media is published: the session reads the camera
+    /// off and the microphone on until told, and our tile must not follow it there (045 C28).
+    var isMediaHandoverPending = false
+    /// The lobby asks once, when it first loads; a format change does not ask again.
+    @ObservationIgnored var hasAskedInLobby = false
+    /// The lobby's questions are open: the preview waits for them (R26).
+    var isAskingInLobby = false
+    /// The lobby's room, handed to the join with the format it was opened in (045 C13).
+    @ObservationIgnored var lobbyRoomForJoin: (any MatrixRTCRoomProtocol)?
+    @ObservationIgnored var lobbyRoomFormat: MatrixRTCMembershipFormat?
+    /// Tests and the harness: whether the camera opens the device.
+    @ObservationIgnored var capturesCamera = true
+    /// Tests and the harness: opens the lobby's room instead of the core, as ``scriptedJoin`` joins.
+    @ObservationIgnored var scriptedRoom: ((MatrixRTCMembershipFormat) async throws -> any MatrixRTCRoomProtocol)?
+    /// Tests: rings the phone (R48), and sends the app to the background on a centre of its own
+    /// rather than every other test's (R31).
+    @ObservationIgnored var phoneCallsMonitor: (any ElementCallPhoneCallsMonitorProtocol)?
+    @ObservationIgnored var appNotifications = NotificationCenter.default
     
     /// Computed rather than mirrored, so the call is the single truth the moment it exists and the
     /// two cannot drift -- `applySystemMute(_:)` writes to the call directly.
     public var isMicrophoneMuted: Bool {
-        call?.isMicrophoneMuted ?? pendingMicrophoneMuted
+        guard !isMediaHandoverPending else { return pendingMicrophoneMuted }
+        return call?.isMicrophoneMuted ?? pendingMicrophoneMuted
+    }
+    
+    /// The button follows the outstanding request so the user can turn the camera off before
+    /// publication finishes. Video tiles continue to read isCameraEnabled.
+    package var isCameraRequested: Bool {
+        guard !isMediaHandoverPending else { return pendingCameraEnabled }
+        return call?.requestedCameraEnabled ?? pendingCameraEnabled
     }
     
     public var isCameraEnabled: Bool {
-        call?.isCameraEnabled ?? pendingCameraEnabled
+        guard !isMediaHandoverPending else { return pendingCameraEnabled }
+        return call?.isCameraEnabled ?? pendingCameraEnabled
     }
     
     /// The system window for a minimized call, audio ones included — an audio call shows the
@@ -293,7 +357,7 @@ public final class ElementCallController {
     
     public var isInCall: Bool {
         switch connection {
-        case .joining, .connectingMedia, .calling, .connected: true
+        case .lobby, .joining, .connectingMedia, .calling, .connected: true
         default: false
         }
     }
@@ -304,17 +368,17 @@ public final class ElementCallController {
     
     @ObservationIgnored private let preferences: any ElementCallPreferencesStoreProtocol
     @ObservationIgnored private let backend: any ElementCallMatrixBackendProtocol
-    @ObservationIgnored private let permissions: any ElementCallMediaPermissionsProtocol
+    @ObservationIgnored let permissions: any ElementCallMediaPermissionsProtocol
     /// The example harness's `permission_probe` only: replaces opening the room, the join and the
     /// media connection, so everything around them, the permission gate first, is the shipping path.
     @ObservationIgnored var scriptedJoin: (@MainActor () async throws -> (MatrixRTCCall, MatrixRTCMediaSession))?
     /// Made on first use rather than in `init`, so a test's ``clock`` is set by then.
-    @ObservationIgnored private lazy var rtcClient = MatrixRTCClient(backend: backend, clock: clock)
+    @ObservationIgnored lazy var rtcClient = MatrixRTCClient(backend: backend, clock: clock)
     /// The room the call is in, open from before the join until after the leave.
-    private var rtcRoom: MatrixRTCRoom?
-    private let system: any ElementCallSystemProvidingProtocol
-    private let logger: (any ElementCallLoggingProtocol)?
-    private let actionsSubject = PassthroughSubject<ElementCallControllerAction, Never>()
+    var rtcRoom: MatrixRTCRoom?
+    let system: any ElementCallSystemProvidingProtocol
+    let logger: (any ElementCallLoggingProtocol)?
+    let actionsSubject = PassthroughSubject<ElementCallControllerAction, Never>()
     private var membershipTask: Task<Void, Never>?
     private var isEndingCall = false
     private var isTeardownPending = false
@@ -360,6 +424,7 @@ public final class ElementCallController {
         playsReactionSounds = preferences.playsReactionSounds
         membershipFormat = preferences.membershipFormat
         videoCodec = preferences.videoCodec
+        allowsLiveKitGetToken = preferences.allowsLiveKitGetToken
         soundEffectsVolume = preferences.soundEffectsVolume
         self.style = style
         self.logger = logger
@@ -416,10 +481,15 @@ public final class ElementCallController {
     // MARK: - Lifecycle
     
     isolated deinit {
+        interruptionsTask?.cancel()
+        interruptionHoldTask?.cancel()
         eventsTask?.cancel()
         membershipTask?.cancel()
     }
     
+    /// A group call opens on the lobby, unless the host already ran its own pre-call screen
+    /// (``ElementCallData/skipsLobby``); a direct chat never does (045 R1–R3, R5). The decision is
+    /// made here, once, from the room's DM flag as it is now (R40).
     public func startCall(_ callData: ElementCallData, room: any ElementCallRoomContextProtocol) {
         guard !isInCall, !isEndingCall, !isTeardownPending else {
             log(.warning, "already in a call, ignoring start for \(room.roomID)")
@@ -435,32 +505,35 @@ public final class ElementCallController {
         cameraPermissionRequestID = UUID()
         isAwaitingMicrophone = false
         isCameraRefusalNoticePending = false
+        isMicrophoneRefusalNoticePending = false
         lastDeparture = nil
-        // Before anything is joined, and before the permission check, so a refusal is counted too
-        // (044 R6). Read once: the join's ring decision uses this same value (R25).
+        // Read once: the join's ring decision and the analytics use this same value (044 R25), and so
+        // does the lobby's (045 R40). Nothing waits for a later answer, so nothing falls back on one.
         joiningIsDirect = room.isDirect
-        reporter.attempted(callKind: joiningIsDirect ? .dm : .group)
+        let showsLobby = !joiningIsDirect && !callData.skipsLobby
+        // Before anything is joined, and before the permission check, so a refusal is counted too
+        // (044 R6). With a lobby the attempt is the tap on Start or Join instead (045 C16).
+        if !showsLobby {
+            reporter.attempted(callKind: joiningIsDirect ? .dm : .group)
+        }
         isHoldingFailure = false
         isEnding = false
         isCloseRequested = false
+        isSystemCallClaimed = false
+        isOpenedOnLobby = showsLobby
+        joinedLobbyLabel = nil
         readPreferences()
         self.callData = callData
         self.room = room
         isMaximized = true
-        // When the system will not ask again, the first frame is the failure, never "Connecting"
-        // (042 R9). Nothing has been claimed, so the end only tells the system, for a ring a host
-        // answered before starting this.
-        if permissions.permission(for: .microphone) == .refused {
-            fail(.microphoneRefused, reporting: .permissionRefused, generation: generation)
-            return
-        }
-        connection = .joining
-        // The starting point for the controls, which are live from here on. A tap before the call
-        // exists overwrites these, and `publishMedia` joins with whatever they end up saying. A
-        // refused camera reads off from the start rather than on and then off (042 R10).
+        localCamera = MatrixRTCLocalCamera(capturesCamera: capturesCamera)
+        // The microphone starts on, whether starting or joining (045 R19).
         pendingMicrophoneMuted = false
-        pendingCameraEnabled = !callData.isAudioCall && permissions.permission(for: .camera) != .refused
         isCameraChosenByUser = false
+        refreshPermissions()
+        // The host's intent, when it gave one, is the settled one at once (C24); otherwise the room
+        // answers, in the lobby while it loads or before the join.
+        settledIntent = showsLobby ? nil : callData.intent
         
         // The system window has to show something when the member on screen has their camera off.
         // Built here rather than in the view layer because everything it needs, the host's avatars
@@ -473,6 +546,24 @@ public final class ElementCallController {
                                                                   call: self.call,
                                                                   memberID: memberID))
         }
+        
+        if showsLobby {
+            openLobby(callData, room: room)
+            return
+        }
+        // When the system will not ask again, the first frame is the failure, never "Connecting"
+        // (042 R9). Nothing has been claimed, so the end only tells the system, for a ring a host
+        // answered before starting this.
+        if permissions.permission(for: .microphone) == .refused {
+            fail(.microphoneRefused, reporting: .permissionRefused, generation: generation)
+            return
+        }
+        connection = .joining
+        // The starting point for the controls, which are live from here on. A tap before the call
+        // exists overwrites these, and `publishMedia` joins with whatever they end up saying. A
+        // refused camera reads off from the start rather than on and then off (042 R10). With no
+        // intent from the host the camera stays off until the room settles one (045 C24).
+        pendingCameraEnabled = settledIntent == .video && permissions.permission(for: .camera) != .refused
         
         followSignalling()
         followInterruptions()
@@ -491,6 +582,11 @@ public final class ElementCallController {
     /// The call's end reaches the analytics receiver before this returns (044 R13). A host discarding
     /// the controller, on logout as anywhere else, hangs up first.
     public func hangUp() {
+        // Nothing was joined, claimed or reported: the lobby just closes (045 R20, C14).
+        if connection == .lobby {
+            closeLobby()
+            return
+        }
         if isHoldingFailure {
             isHoldingFailure = false
             actionsSubject.send(.ended)
@@ -536,6 +632,11 @@ public final class ElementCallController {
     /// fallback for the cases that are genuinely not about video: the host disabling the window,
     /// a device that cannot do it, or a screen share holding it.
     public func requestMinimize() {
+        // A lobby is not a call to keep around: it never minimises (045 R20, R33).
+        guard connection != .lobby else {
+            log(.info, "ignoring minimize in the lobby")
+            return
+        }
         isMaximized = false
         actionsSubject.send(.minimizeRequested)
         if options.isPictureInPictureEnabled, pictureInPicture.isPossible {
@@ -582,23 +683,6 @@ public final class ElementCallController {
         log(.info, "reaction sounds \(isOn ? "on" : "off")")
     }
     
-    /// Kept for the next join, and nothing else: a call in progress keeps its format (043 R14).
-    /// Either format can be chosen; one the homeserver cannot carry fails that join (R18).
-    public func setMembershipFormat(_ format: MatrixRTCMembershipFormat) {
-        guard format != membershipFormat else { return }
-        membershipFormat = format
-        preferences.membershipFormat = format
-        log(.info, "membership format \(format.rawValue) from the next join")
-    }
-    
-    /// Kept for the next join; the call in progress keeps the codec it joined with (043 R16a).
-    public func setVideoCodec(_ codec: MatrixRTCVideoCodec) {
-        guard codec != videoCodec else { return }
-        videoCodec = codec
-        preferences.videoCodec = codec
-        log(.info, "video codec \(codec.rawValue) from the next join")
-    }
-    
     /// Kept for the next call too, and applied at once, to effects already playing as well (037 R22).
     public func setSoundEffectsVolume(_ volume: Float) {
         let volume = min(max(volume, 0), 1)
@@ -624,10 +708,19 @@ public final class ElementCallController {
     
     /// Apply the user's choice immediately and mirror it to the system call UI.
     public func setMicrophoneMuted(_ muted: Bool) {
+        if connection == .lobby {
+            guard lobby?.phase == .ready else { return }
+            // Unavailable rather than off: a tap says why (045 R27).
+            if isMicrophonePermissionRefused {
+                isMicrophoneRefusalNoticePending = true
+                return
+            }
+        }
         applySystemMute(muted)
         // Only the system needs a room. The intent above is recorded either way, or a mute made
-        // before the call connects is lost.
-        if let roomID = room?.roomID {
+        // before the call connects is lost. A lobby has no system call to tell (R46): Join tells it
+        // once it has claimed one.
+        if connection != .lobby, let roomID = room?.roomID {
             system.setMicrophoneEnabled(!muted, roomID: roomID)
         }
     }
@@ -653,6 +746,7 @@ public final class ElementCallController {
     /// Turning the camera on reads its permission at every tap, so a grant made in Settings since
     /// the last one turns it on with no prompt (042 R12).
     public func setCameraEnabled(_ enabled: Bool) {
+        guard connection != .lobby || lobby?.phase == .ready else { return }
         let generation = callGeneration
         guard isCurrentCall(generation) else { return }
         cameraPermissionRequestID = UUID()
@@ -660,7 +754,11 @@ public final class ElementCallController {
         if !enabled {
             pendingCameraEnabled = false
             isCameraChosenByUser = true
-            call?.requestCameraOff()
+            if let call {
+                call.requestCameraOff()
+            } else {
+                localCamera?.stop()
+            }
             return
         }
         Task {
@@ -694,6 +792,8 @@ public final class ElementCallController {
                     hasAccess = await permissions.request(.camera)
                 }
             }
+            guard isCurrentCall(generation), cameraPermissionRequestID == requestID else { return }
+            refreshPermissions()
             guard hasAccess else { return }
         }
         guard isCurrentCall(generation), cameraPermissionRequestID == requestID else { return }
@@ -702,13 +802,23 @@ public final class ElementCallController {
         isCameraChosenByUser = true
         if let call {
             await applyCameraEnabled(enabled, on: call)
+        } else if enabled {
+            updateLobbyCamera()
+        } else {
+            localCamera?.stop()
         }
     }
     
+    /// Our camera, in the lobby and in the call alike: the facing is the camera object's and carries
+    /// into the call (045 R15).
     public func switchCamera() {
         guard isCurrentCall(callGeneration) else { return }
         do {
-            try call?.switchCamera()
+            if let call {
+                try call.switchCamera()
+            } else {
+                try localCamera?.switchCamera()
+            }
         } catch {
             log(.warning, "could not switch camera: \(error)")
         }
@@ -847,7 +957,10 @@ public final class ElementCallController {
     }
     
     private func updateProximityMonitoring() {
-        guard let isMonitored = Self.proximityMonitoringChange(isMonitoring: isMonitoringProximity, isInCall: isInCall, output: audioOutput) else { return }
+        // Nobody holds a lobby to their ear (045 C2).
+        guard let isMonitored = Self.proximityMonitoringChange(isMonitoring: isMonitoringProximity,
+                                                               isInCall: isInCall && connection != .lobby,
+                                                               output: audioOutput) else { return }
         isMonitoringProximity = isMonitored
         UIDevice.current.isProximityMonitoringEnabled = isMonitored
         log(.info, "proximity monitoring \(isMonitored ? "on" : "off")")
@@ -917,13 +1030,14 @@ public final class ElementCallController {
     }
     
     /// A video call is looked at, not held to an ear, so it starts on the loudspeaker. A headset
-    /// still wins over both built-in outputs when one is connected. Video as the join settled it,
-    /// not as the host asked: joining from a room's call button asks for video whatever is going on.
+    /// still wins over both built-in outputs when one is connected. Video as the attempt settled it,
+    /// never the camera's state: a video call joined with the camera off is still on the speaker
+    /// (045 R54, C10).
     private func startAudioIfReady() {
         guard isAudioEnabled, audioSessionState == .active, !isMediaSuspended, !isEnding, !isEndingCall, let rtcCall else { return }
         rtcCall.startAudio()
         refreshAudioRoute()
-        if let route = Self.routeToRestore(preference: preferredBuiltInOutput, current: audioOutput, outputs: audioOutputs, video: rtcCall.intent == .video) {
+        if let route = Self.routeToRestore(preference: preferredBuiltInOutput, current: audioOutput, outputs: audioOutputs, video: (settledIntent ?? rtcCall.intent) == .video) {
             do {
                 try CallAudioSessionConfigurator.selectAudioOutput(route)
             } catch {
@@ -955,9 +1069,264 @@ public final class ElementCallController {
     /// turned `.ended(.left)` into `.failed` and ended the call a second time, and that was the next
     /// call if the host had started one on `.ended`. Nothing needs tearing down there either: a step
     /// that threw made nothing, and `endCall` released what the steps before it made.
-    private var runTask: Task<Void, Never>?
+    var runTask: Task<Void, Never>?
     
-    private func runCall(_ callData: ElementCallData, room: any ElementCallRoomContextProtocol, generation: UUID) async {
+    func fail(_ message: String, diagnostic: String? = nil, generation: UUID) {
+        fail(.other(message), diagnostic ?? message, reporting: .failed(.other, .media, .unknown), generation: generation)
+    }
+    
+    private func fail(_ message: String, reporting reported: ElementCallAnalyticsReporter.JoinFailure, generation: UUID) {
+        fail(.other(message), message, reporting: reported, generation: generation)
+    }
+    
+    /// A failure on the way into the call. In the MSC format it may be the homeserver lacking what
+    /// MSC needs, so it says so (043 R18); never by retrying in Room state, which would split the
+    /// call (038 R45). A timeout is a slow homeserver, not a format, and stays what it is.
+    ///
+    /// `reported` is the analytics' classification, from where the error was caught: the screen's
+    /// failure is not the cause, since the MSC format folds several causes into one (044 C7).
+    func failJoin(_ failure: ElementCallFailure,
+                  _ message: String? = nil,
+                  reporting reported: ElementCallAnalyticsReporter.JoinFailure, generation: UUID) {
+        let detail = message ?? {
+            if case .other(let text) = failure {
+                text
+            } else {
+                "\(failure)"
+            }
+        }()
+        guard joiningFormat == .msc, failure != .joinTimedOut else {
+            fail(failure, detail, reporting: reported, generation: generation)
+            return
+        }
+        fail(.mscJoinFailed(detail), "MSC join failed: \(detail)", reporting: reported, generation: generation)
+    }
+    
+    /// `reported` is required, with no default: every failure site says what the analytics count it
+    /// as, so none falls to `other` by omission (044 R16).
+    private func fail(_ failure: ElementCallFailure,
+                      _ message: String? = nil,
+                      reporting reported: ElementCallAnalyticsReporter.JoinFailure, generation: UUID) {
+        // A refused microphone fails synchronously, before the joining state.
+        guard !Task.isCancelled, callGeneration == generation, !isEndingCall, !isEnding,
+              isInCall || (failure == .microphoneRefused && room != nil) else { return }
+        reporter.joinFailed(reported)
+        log(.error, message ?? "call failed: \(failure)")
+        isTeardownPending = true
+        connection = .failed(failure)
+        beginEnding(.left)
+    }
+    
+    /// A failure has ended the call and its screen stays up to say why, until ``hangUp()`` closes
+    /// it. Held here rather than left to the host because every host would otherwise dismiss on
+    /// ``ElementCallControllerAction/ended`` as before, and the reason would flash and go.
+    private var isHoldingFailure = false
+    
+    /// The call's end has started. A hang-up, a failure and the core's own end can each land while
+    /// it runs, and a second teardown sent `.ended` and the system's end twice, or ended the call a
+    /// host had started on the first `.ended`. Reset by ``startCall(_:room:)``, never by the end.
+    var isEnding = false
+    
+    /// A hang-up landed while the call was ending: a failure then closes rather than being held.
+    private var isCloseRequested = false
+    
+    /// Starts the call's end, once per call. Synchronous, so two hang-ups in the same turn still end
+    /// the call once.
+    private func beginEnding(_ reason: MatrixRTCEndReason) {
+        guard room != nil, !isEnding else { return }
+        isEnding = true
+        let generation = callGeneration
+        let endingCall = rtcCall
+        endingCall?.isRingingConfirmed = false
+        onCallEnding?(endingCall?.reachedEnd ?? reason)
+        Task { [weak self] in
+            guard let self, callGeneration == generation, rtcCall === endingCall else { return }
+            await endCall(reason)
+        }
+    }
+    
+    /// Tears down what a join produced after the call was ended under it. Leaving is idempotent, so a
+    /// call that already left costs nothing to leave again.
+    private func abandon(rtcCall: MatrixRTCCall, call: MatrixRTCMediaSession? = nil, roomID: String) async {
+        log(.info, "join of \(roomID) was cancelled, releasing what it set up")
+        await call?.disconnect()
+        await rtcCall.leave()
+        // A cancelled join can finish after a replacement starts; only its own room may close.
+        if self.rtcCall === rtcCall {
+            await shutDownRoom()
+        }
+        await rtcCall.releaseAudio()
+        if self.call === call {
+            self.call = nil
+        }
+        if self.rtcCall === rtcCall {
+            self.rtcCall = nil
+        }
+    }
+    
+    /// Last, after the leave: the leave goes out through the room.
+    private func shutDownRoom() async {
+        let rtcRoom = rtcRoom
+        self.rtcRoom = nil
+        await rtcRoom?.shutdown()
+    }
+    
+    private func endCall(_ reason: MatrixRTCEndReason) async {
+        guard !isEndingCall, let roomID = room?.roomID else { return }
+        isEndingCall = true
+        isTeardownPending = false
+        isMediaPublicationReady = false
+        reporter.ended(reason)
+        log(.info, "ending call in \(roomID): \(reason)")
+        runTask?.cancel()
+        runTask = nil
+        eventsTask?.cancel()
+        eventsTask = nil
+        membershipTask?.cancel()
+        membershipTask = nil
+        statusTask?.cancel()
+        statusTask = nil
+        signallingTask?.cancel()
+        signallingTask = nil
+        followedSignalling = .reachable
+        interruptionsTask?.cancel()
+        interruptionsTask = nil
+        interruptionHoldTask?.cancel()
+        interruptionHoldTask = nil
+        interruptions = []
+        pictureInPicture.unbind()
+        lobby?.close()
+        lobby = nil
+        isMediaHandoverPending = false
+        let shouldEndSystemCall = isSystemCallClaimed || !isOpenedOnLobby
+        
+        let endedCall = rtcCall
+        // Read before the connection is overwritten below: a failure we showed is a failure to the
+        // system too, whatever the leave that followed it.
+        let systemReason: ElementCallEndReason = if case .failed = connection {
+            .failed
+        } else {
+            Self.systemReason(for: reason)
+        }
+        await call?.disconnect()
+        if let rtcCall {
+            if reason == .left {
+                let result = await rtcCall.leave()
+                lastDeparture = .init(roomID: roomID, result: result)
+            } else {
+                await rtcCall.mediaSession?.disconnect()
+            }
+        }
+        await shutDownRoom()
+        await lobbyRoomForJoin?.shutdown()
+        lobbyRoomForJoin = nil
+        localCamera?.stop()
+        call = nil
+        rtcCall = nil
+        spotlightTileID = nil
+        isSpotlightTileExact = false
+        
+        if case .connectionClosed(let loss, let message) = reason {
+            log(.error, "connection lost (\(loss)): \(message)")
+            connection = .failed(Self.failure(forLoss: loss, message: message, format: joiningFormat))
+        } else if case .failed = connection {
+            // Keep the failure visible until the screen is dismissed.
+        } else {
+            connection = .ended(reason)
+        }
+        connectedAt = nil
+        updateProximityMonitoring()
+        // The screen closes now (030 R13), and the audio after it: a decline's or a timeout's sound
+        // plays to its end first (R25), and the system call ends with it, since ending that is
+        // what takes the audio session away. A failure keeps it up instead, brought back from a
+        // minimized call if need be, since the reason is on the call screen (034 R27).
+        let endedGeneration = callGeneration
+        let endedAudio = selfManagedAudio
+        selfManagedAudio = nil
+        if endedAudio != nil {
+            audioSessionState = .waiting
+        }
+        isEndingCall = false
+        if case .failed(.other) = connection, !isOpenedOnLobby {
+            actionsSubject.send(.ended)
+        } else if case .failed = connection, !isCloseRequested {
+            isHoldingFailure = true
+            if !isMaximized {
+                restore()
+                actionsSubject.send(.restoreRequested)
+            }
+        } else {
+            actionsSubject.send(.ended)
+        }
+        await endedCall?.releaseAudio()
+        if shouldEndSystemCall {
+            if callGeneration != endedGeneration, room?.roomID == roomID {
+                system.retireReplacedCall(roomID: roomID)
+            } else {
+                system.endCall(roomID: roomID, reason: systemReason)
+            }
+        }
+        // Dismissal may have started another call. Release only this call's audio ticket.
+        if let endedAudio {
+            await CallAudioSessionConfigurator.deactivateAsync(endedAudio)
+        }
+        guard callGeneration == endedGeneration else { return }
+        isCallKitHeld = false
+    }
+    
+    /// Back to idle once the screen has gone; a new call can start.
+    public func reset() {
+        guard !isInCall, !isTeardownPending else { return }
+        isMediaPublicationReady = false
+        isHoldingFailure = false
+        callData = nil
+        room = nil
+        joiningFormat = nil
+        settledIntent = nil
+        localCamera = nil
+        isOpenedOnLobby = false
+        connection = .idle
+    }
+    
+    /// Previews and tests only: shows a state without joining anything.
+    /// `connectedAt` is defaulted because only a joined call normally has one, and it is offered at
+    /// all so the minimized bar's duration timer is reachable without one: it is the single branch
+    /// of that view no preview, snapshot or harness could otherwise draw.
+    func setPreviewState(callData: ElementCallData,
+                         room: any ElementCallRoomContextProtocol,
+                         connection: ElementCallConnection,
+                         connectedAt: Date? = nil,
+                         call: MatrixRTCMediaSession? = nil,
+                         rtcCall: MatrixRTCCall? = nil,
+                         joiningFormat: MatrixRTCMembershipFormat? = nil) {
+        generationID.withLock { $0 = UUID() }
+        hasRemoteRingingReceipt = false
+        preferredBuiltInOutput = nil
+        isEnding = false
+        resetInterruptionForNewCall()
+        isEndingCall = false
+        isTeardownPending = false
+        self.callData = callData
+        // Tests may join from here: freeze the room's kind just as `startCall` does.
+        joiningIsDirect = room.isDirect
+        self.joiningFormat = joiningFormat
+        self.room = room
+        self.connection = connection
+        isMediaPublicationReady = connection == .connected
+        self.connectedAt = connectedAt
+        self.call = call
+        self.rtcCall = rtcCall
+        call?.reactionsMode = reactionsMode
+        // The same seed `startCall` makes, so a preview of a connecting call draws the controls a
+        // real one would: the camera reads as on for a video call from the moment it is joining,
+        // which is what it will join with.
+        settledIntent = callData.intent ?? .video
+        pendingCameraEnabled = settledIntent == .video && permissions.permission(for: .camera) != .refused
+    }
+}
+
+extension ElementCallController {
+    func runCall(_ callData: ElementCallData, room: any ElementCallRoomContextProtocol, generation: UUID) async {
         guard isCurrentCall(generation) else { return }
         // Before claiming the system call or publishing membership: a refusal leaves neither behind.
         switch permissions.permission(for: .microphone) {
@@ -984,6 +1353,9 @@ public final class ElementCallController {
         let scriptedMedia: MatrixRTCMediaSession?
         let rtcCall: MatrixRTCCall
         if let scriptedJoin {
+            // No room to ask, so the host's intent, else video.
+            settledIntent = settledIntent ?? callData.intent ?? .video
+            seedCameraFromSettledIntent()
             await claimSystemCall(for: callData, room: room, generation: generation)
             guard isCurrentCall(generation) else { return }
             do {
@@ -1004,9 +1376,10 @@ public final class ElementCallController {
             scriptedMedia = nil
         }
         guard isCurrentCall(generation), self.rtcCall === rtcCall else { return }
-        adoptIntent(rtcCall.intent)
-        
+        // No correction from the joined call's intent: the attempt settled it before the join, and
+        // what the user left the camera at is what joins (045 C6, R15).
         follow(rtcCall, roomID: room.roomID)
+        // From the join rather than from media: the ring goes out now, and its ringback with it.
         await activateAudio(generation: generation)
         guard isCurrentCall(generation), self.rtcCall === rtcCall else { return }
         
@@ -1015,7 +1388,9 @@ public final class ElementCallController {
             if let scriptedMedia {
                 call = scriptedMedia
             } else {
-                call = try await rtcCall.connectMedia(isSFUFallbackEnabled: options.isSFUFallbackEnabled)
+                call = try await rtcCall.connectMedia(isSFUFallbackEnabled: options.isSFUFallbackEnabled,
+                                                      allowsLiveKitGetToken: allowsLiveKitGetToken,
+                                                      camera: localCamera)
             }
         } catch {
             guard isCurrentCall(generation), self.rtcCall === rtcCall else { return }
@@ -1031,9 +1406,13 @@ public final class ElementCallController {
             await abandon(rtcCall: rtcCall, call: call, roomID: room.roomID)
             return
         }
+        isMediaHandoverPending = true
         installMediaSession(call)
         
         await publishMedia(on: call, rtcCall: rtcCall, room: room)
+        if isCurrentCall(generation), self.call === call {
+            isMediaHandoverPending = false
+        }
     }
     
     /// Configures the audio session and claims the system call, after the microphone is answered.
@@ -1042,12 +1421,20 @@ public final class ElementCallController {
         // Claim before membership: its echo must not be mistaken for an answer on another device.
         if isAudioEnabled {
             do {
-                try CallAudioSessionConfigurator.configure()
+                try await Task.detached(priority: .userInitiated) { try CallAudioSessionConfigurator.configure() }.value
             } catch {
                 log(.warning, "could not configure the audio session: \(error)")
             }
         }
-        await system.startCall(roomID: room.roomID, displayName: room.displayName, isVideo: !callData.isAudioCall)
+        guard isCurrentCall(generation) else { return }
+        isSystemCallClaimed = true
+        await system.startCall(roomID: room.roomID, displayName: room.displayName, isVideo: (settledIntent ?? callData.intent) != .audio)
+        guard isCurrentCall(generation) else { return }
+        // A mute made in the lobby, which had no system call to tell (045 R46): without this the
+        // system's call UI would show a microphone on that the user turned off.
+        if isOpenedOnLobby {
+            system.setMicrophoneEnabled(!pendingMicrophoneMuted, roomID: room.roomID)
+        }
     }
     
     /// Claims the system call, opens the room and joins its call, which puts our membership out.
@@ -1066,7 +1453,17 @@ public final class ElementCallController {
         
         let rtcRoom: MatrixRTCRoom
         do {
-            rtcRoom = try await rtcClient.room(roomID: room.roomID, format: format)
+            // The lobby's room when it is in the format being joined: its seeding is paid already, and
+            // the core refuses a second one for the same room (045 C13, C23).
+            let joiningRoom = lobbyRoomForJoin
+            lobbyRoomForJoin = nil
+            if let handedOver = joiningRoom as? MatrixRTCRoom, lobbyRoomFormat == format {
+                rtcRoom = handedOver
+            } else {
+                await joiningRoom?.shutdown()
+                guard isCurrentCall(generation) else { return nil }
+                rtcRoom = try await rtcClient.room(roomID: room.roomID, format: format)
+            }
         } catch {
             guard isCurrentCall(generation) else {
                 log(.info, "join of \(room.roomID) was cancelled, ignoring: \(error)")
@@ -1082,10 +1479,31 @@ public final class ElementCallController {
         }
         self.rtcRoom = rtcRoom
         
+        // Skipped, with no intent from the host: the room settles it now, before the join (045 C24).
+        if settledIntent == nil {
+            do {
+                let intent = try await rtcRoom.callIntent(requested: callData.intent)
+                guard isCurrentCall(generation) else { return nil }
+                settledIntent = intent
+            } catch {
+                guard isCurrentCall(generation) else { return nil }
+                log(.warning, "could not read the call's intent, joining as video: \(error)")
+                settledIntent = .video
+            }
+            seedCameraFromSettledIntent()
+        }
+        guard isCurrentCall(generation) else { return nil }
+        
         let rtcCall: MatrixRTCCall
         do {
-            rtcCall = try await rtcRoom.joinCall(intent: callData.isAudioCall ? .audio : .video,
-                                                 kind: Self.kind(for: callData, isDirect: joiningIsDirect))
+            // The DM decision the attempt reported, not a second read of the room (044 C10). The
+            // settled intent goes with every join, notifying or not, so our membership states it
+            // and the core does not settle it again (045 C6).
+            let kind = Self.kind(isStartingCall: callData.isStartingCall,
+                                 lobbyLabel: joinedLobbyLabel,
+                                 intent: settledIntent ?? .video,
+                                 isDirect: joiningIsDirect)
+            rtcCall = try await rtcRoom.joinCall(kind: kind, intent: settledIntent)
         } catch {
             if isCurrentCall(generation) {
                 let reported = ElementCallAnalyticsReporter.JoinFailure.forJoinError(error)
@@ -1257,248 +1675,6 @@ public final class ElementCallController {
             errorMessage = "The camera could not \(enabled ? "start" : "stop"). \(Self.describe(error))"
         }
     }
-    
-    func fail(_ message: String, diagnostic: String? = nil, generation: UUID) {
-        fail(.other(message), diagnostic ?? message, reporting: .failed(.other, .media, .unknown), generation: generation)
-    }
-    
-    private func fail(_ message: String, reporting reported: ElementCallAnalyticsReporter.JoinFailure, generation: UUID) {
-        fail(.other(message), message, reporting: reported, generation: generation)
-    }
-    
-    /// A failure on the way into the call. In the MSC format it may be the homeserver lacking what
-    /// MSC needs, so it says so (043 R18); never by retrying in Room state, which would split the
-    /// call (038 R45). A timeout is a slow homeserver, not a format, and stays what it is.
-    ///
-    /// `reported` is the analytics' classification, from where the error was caught: the screen's
-    /// failure is not the cause, since the MSC format folds several causes into one (044 C7).
-    private func failJoin(_ failure: ElementCallFailure,
-                          _ message: String? = nil,
-                          reporting reported: ElementCallAnalyticsReporter.JoinFailure, generation: UUID) {
-        let detail = message ?? {
-            if case .other(let text) = failure {
-                text
-            } else {
-                "\(failure)"
-            }
-        }()
-        guard joiningFormat == .msc, failure != .joinTimedOut else {
-            fail(failure, detail, reporting: reported, generation: generation)
-            return
-        }
-        fail(.mscJoinFailed(detail), "MSC join failed: \(detail)", reporting: reported, generation: generation)
-    }
-    
-    /// `reported` is required, with no default: every failure site says what the analytics count it
-    /// as, so none falls to `other` by omission (044 R16).
-    private func fail(_ failure: ElementCallFailure,
-                      _ message: String? = nil,
-                      reporting reported: ElementCallAnalyticsReporter.JoinFailure, generation: UUID) {
-        // A refused microphone fails synchronously, before the joining state.
-        guard !Task.isCancelled, callGeneration == generation, !isEndingCall, !isEnding,
-              isInCall || (failure == .microphoneRefused && room != nil) else { return }
-        reporter.joinFailed(reported)
-        log(.error, message ?? "call failed: \(failure)")
-        isTeardownPending = true
-        connection = .failed(failure)
-        beginEnding(.left)
-    }
-    
-    /// A failure has ended the call and its screen stays up to say why, until ``hangUp()`` closes
-    /// it. Held here rather than left to the host because every host would otherwise dismiss on
-    /// ``ElementCallControllerAction/ended`` as before, and the reason would flash and go.
-    private var isHoldingFailure = false
-    
-    /// The call's end has started. A hang-up, a failure and the core's own end can each land while
-    /// it runs, and a second teardown sent `.ended` and the system's end twice, or ended the call a
-    /// host had started on the first `.ended`. Reset by ``startCall(_:room:)``, never by the end.
-    private var isEnding = false
-    
-    /// A hang-up landed while the call was ending: a failure then closes rather than being held.
-    private var isCloseRequested = false
-    
-    /// Starts the call's end, once per call. Synchronous, so two hang-ups in the same turn still end
-    /// the call once.
-    private func beginEnding(_ reason: MatrixRTCEndReason) {
-        guard room != nil, !isEnding else { return }
-        isEnding = true
-        let generation = callGeneration
-        let endingCall = rtcCall
-        endingCall?.isRingingConfirmed = false
-        onCallEnding?(endingCall?.reachedEnd ?? reason)
-        Task { [weak self] in
-            guard let self, callGeneration == generation, rtcCall === endingCall else { return }
-            await endCall(reason)
-        }
-    }
-    
-    /// Tears down what a join produced after the call was ended under it. Leaving is idempotent, so a
-    /// call that already left costs nothing to leave again.
-    private func abandon(rtcCall: MatrixRTCCall, call: MatrixRTCMediaSession? = nil, roomID: String) async {
-        log(.info, "join of \(roomID) was cancelled, releasing what it set up")
-        await call?.disconnect()
-        await rtcCall.leave()
-        // A cancelled join can finish after a replacement starts; only its own room may close.
-        if self.rtcCall === rtcCall {
-            await shutDownRoom()
-        }
-        await rtcCall.releaseAudio()
-        if self.call === call {
-            self.call = nil
-        }
-        if self.rtcCall === rtcCall {
-            self.rtcCall = nil
-        }
-    }
-    
-    /// Last, after the leave: the leave goes out through the room.
-    private func shutDownRoom() async {
-        let rtcRoom = rtcRoom
-        self.rtcRoom = nil
-        await rtcRoom?.shutdown()
-    }
-    
-    private func endCall(_ reason: MatrixRTCEndReason) async {
-        guard !isEndingCall, let roomID = room?.roomID else { return }
-        isEndingCall = true
-        isTeardownPending = false
-        isMediaPublicationReady = false
-        reporter.ended(reason)
-        log(.info, "ending call in \(roomID): \(reason)")
-        runTask?.cancel()
-        runTask = nil
-        eventsTask?.cancel()
-        eventsTask = nil
-        membershipTask?.cancel()
-        membershipTask = nil
-        statusTask?.cancel()
-        statusTask = nil
-        signallingTask?.cancel()
-        signallingTask = nil
-        followedSignalling = .reachable
-        interruptionsTask?.cancel()
-        interruptionsTask = nil
-        interruptionHoldTask?.cancel()
-        interruptionHoldTask = nil
-        interruptions = []
-        pictureInPicture.unbind()
-        
-        let endedCall = rtcCall
-        // Read before the connection is overwritten below: a failure we showed is a failure to the
-        // system too, whatever the leave that followed it.
-        let systemReason: ElementCallEndReason = if case .failed = connection {
-            .failed
-        } else {
-            Self.systemReason(for: reason)
-        }
-        await call?.disconnect()
-        if let rtcCall {
-            if reason == .left {
-                let result = await rtcCall.leave()
-                lastDeparture = .init(roomID: roomID, result: result)
-            } else {
-                await rtcCall.mediaSession?.disconnect()
-            }
-        }
-        await shutDownRoom()
-        call = nil
-        rtcCall = nil
-        spotlightTileID = nil
-        isSpotlightTileExact = false
-        
-        if case .connectionClosed(let loss, let message) = reason {
-            log(.error, "connection lost (\(loss)): \(message)")
-            connection = .failed(Self.failure(forLoss: loss, message: message, format: joiningFormat))
-        } else if case .failed = connection {
-            // Keep the failure visible until the screen is dismissed.
-        } else {
-            connection = .ended(reason)
-        }
-        connectedAt = nil
-        updateProximityMonitoring()
-        // The screen closes now (030 R13), and the audio after it: a decline's or a timeout's sound
-        // plays to its end first (R25), and the system call ends with it, since ending that is
-        // what takes the audio session away. A failure keeps it up instead, brought back from a
-        // minimized call if need be, since the reason is on the call screen (034 R27).
-        let endedGeneration = callGeneration
-        let endedAudio = selfManagedAudio
-        selfManagedAudio = nil
-        if endedAudio != nil {
-            audioSessionState = .waiting
-        }
-        isEndingCall = false
-        if case .failed(.other) = connection {
-            actionsSubject.send(.ended)
-        } else if case .failed = connection, !isCloseRequested {
-            isHoldingFailure = true
-            if !isMaximized {
-                restore()
-                actionsSubject.send(.restoreRequested)
-            }
-        } else {
-            actionsSubject.send(.ended)
-        }
-        await endedCall?.releaseAudio()
-        // Dismissal can start the next call synchronously, even before the first one joined.
-        if callGeneration != endedGeneration, room?.roomID == roomID {
-            system.retireReplacedCall(roomID: roomID)
-        } else {
-            system.endCall(roomID: roomID, reason: systemReason)
-        }
-        // Dismissal may have started a new call on this or another controller.
-        // Release only the ticket captured before handing control to the host.
-        if let endedAudio {
-            await CallAudioSessionConfigurator.deactivateAsync(endedAudio)
-        }
-        guard callGeneration == endedGeneration else { return }
-        isCallKitHeld = false
-    }
-    
-    /// Back to idle once the screen has gone; a new call can start.
-    public func reset() {
-        guard !isInCall, !isTeardownPending else { return }
-        isMediaPublicationReady = false
-        isHoldingFailure = false
-        callData = nil
-        room = nil
-        joiningFormat = nil
-        connection = .idle
-    }
-    
-    /// Previews and tests only: shows a state without joining anything.
-    /// `connectedAt` is defaulted because only a joined call normally has one, and it is offered at
-    /// all so the minimized bar's duration timer is reachable without one: it is the single branch
-    /// of that view no preview, snapshot or harness could otherwise draw.
-    func setPreviewState(callData: ElementCallData,
-                         room: any ElementCallRoomContextProtocol,
-                         connection: ElementCallConnection,
-                         connectedAt: Date? = nil,
-                         call: MatrixRTCMediaSession? = nil,
-                         rtcCall: MatrixRTCCall? = nil,
-                         joiningFormat: MatrixRTCMembershipFormat? = nil) {
-        generationID.withLock { $0 = UUID() }
-        hasRemoteRingingReceipt = false
-        preferredBuiltInOutput = nil
-        isEnding = false
-        resetInterruptionForNewCall()
-        isEndingCall = false
-        isTeardownPending = false
-        self.callData = callData
-        // Tests may join from here: freeze the room's kind just as `startCall` does.
-        joiningIsDirect = room.isDirect
-        self.joiningFormat = joiningFormat
-        self.room = room
-        self.connection = connection
-        isMediaPublicationReady = connection == .connected
-        self.connectedAt = connectedAt
-        self.call = call
-        self.rtcCall = rtcCall
-        call?.reactionsMode = reactionsMode
-        // The same seed `startCall` makes, so a preview of a connecting call draws the controls a
-        // real one would: the camera reads as on for a video call from the moment it is joining,
-        // which is what it will join with.
-        pendingCameraEnabled = !callData.isAudioCall && permissions.permission(for: .camera) != .refused
-    }
 }
 
 extension ElementCallController {
@@ -1614,6 +1790,7 @@ extension ElementCallController {
         playsReactionSounds = preferences.playsReactionSounds
         membershipFormat = preferences.membershipFormat
         videoCodec = preferences.videoCodec
+        allowsLiveKitGetToken = preferences.allowsLiveKitGetToken
         soundEffectsVolume = preferences.soundEffectsVolume
     }
     
@@ -1629,19 +1806,11 @@ extension ElementCallController {
             .store(in: &cancellables)
     }
     
-    private func isCurrentCall(_ generation: UUID) -> Bool {
+    func isCurrentCall(_ generation: UUID) -> Bool {
         !Task.isCancelled && callGeneration == generation && !isEndingCall && !isEnding && isInCall
     }
     
     /// A voice call follows the core's join intent unless the user already chose their camera.
-    func adoptIntent(_ intent: MatrixRTCCallIntent) {
-        guard intent == .audio, pendingCameraEnabled, !isCameraChosenByUser else { return }
-        log(.info, "joining a voice call: the camera stays off")
-        pendingCameraEnabled = false
-    }
-    
-    /// How the system hears the end of the call: the other side's doing for a decline and a departure
-    /// (030 R32), and the call's own for what went wrong.
     static func systemReason(for reason: MatrixRTCEndReason) -> ElementCallEndReason {
         switch reason {
         case .left: .local
@@ -1649,13 +1818,6 @@ extension ElementCallController {
         case .unanswered: .unanswered
         case .ringNotSent, .connectionClosed: .failed
         }
-    }
-    
-    /// A direct chat rings, a group call is an invitation rather than a summons. Either only when
-    /// *starting* a call; joining one someone else started happens quietly.
-    static func kind(for callData: ElementCallData, isDirect: Bool) -> MatrixRTCCallKind {
-        let intent: MatrixRTCCallIntent? = callData.isStartingCall ? (callData.isAudioCall ? .audio : .video) : nil
-        return isDirect ? .direct(ring: intent) : .group(notify: intent)
     }
     
     private static func describe(_ error: Error) -> String {
@@ -1681,7 +1843,7 @@ extension ElementCallController {
     
     /// Forwards the caller's position rather than its own, or every line in this file would be
     /// attributed to the line below.
-    private func log(_ level: ElementCallLogLevel, _ message: String, file: String = #fileID, line: Int = #line) {
+    func log(_ level: ElementCallLogLevel, _ message: String, file: String = #fileID, line: Int = #line) {
         logger?.log(level, message, file: file, line: line)
     }
     
@@ -1702,7 +1864,7 @@ extension ElementCallController {
 
 private extension ElementCallController {
     func activateAudio(generation: UUID) async {
-        guard isAudioEnabled else { return }
+        guard isCurrentCall(generation), isAudioEnabled else { return }
         // Where nothing else owns the session, we do: the simulator, and an iOS app on macOS,
         // where the host's system-call port is inert because CallKit is unavailable. Runtime
         // rather than `#if`, because an iOS-on-Mac binary is indistinguishable from an iOS one at
@@ -1724,7 +1886,7 @@ private extension ElementCallController {
     }
 }
 
-private extension Clock where Duration == Swift.Duration {
+extension Clock where Duration == Swift.Duration {
     /// Runs `body` on the main actor once `duration` has passed on this clock, unless cancelled
     /// first. The deadline is taken now, so a manual clock advanced before the task first runs
     /// still fires it.
@@ -1735,6 +1897,39 @@ private extension Clock where Duration == Swift.Duration {
             guard !Task.isCancelled else { return }
             body()
         }
+    }
+}
+
+// MARK: - The next join's preferences
+
+/// Out of the class body only to keep it under SwiftLint's length limit: in this file, so they still
+/// write the properties whose setters are private.
+public extension ElementCallController {
+    /// Kept for the next join, and nothing else: a call in progress keeps its format (043 R14).
+    /// Either format can be chosen; one the homeserver cannot carry fails that join (R18). A lobby
+    /// reads the call in it again, since that is the call it will join (045 R52, C23).
+    func setMembershipFormat(_ format: MatrixRTCMembershipFormat) {
+        guard format != membershipFormat else { return }
+        membershipFormat = format
+        preferences.membershipFormat = format
+        log(.info, "membership format \(format.rawValue) from the next join")
+        lobby?.reload(format: format)
+    }
+    
+    /// Kept for the next join; the call in progress keeps the codec it joined with (043 R16a).
+    func setVideoCodec(_ codec: MatrixRTCVideoCodec) {
+        guard codec != videoCodec else { return }
+        videoCodec = codec
+        preferences.videoCodec = codec
+        log(.info, "video codec \(codec.rawValue) from the next join")
+    }
+    
+    /// Kept for the next join; the call in progress keeps the token flow it joined with (spec 049).
+    func setAllowsLiveKitGetToken(_ allows: Bool) {
+        guard allows != allowsLiveKitGetToken else { return }
+        allowsLiveKitGetToken = allows
+        preferences.allowsLiveKitGetToken = allows
+        log(.info, "LiveKit get_token \(allows ? "allowed" : "not allowed") from the next join")
     }
 }
 

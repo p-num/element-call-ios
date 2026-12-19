@@ -29,6 +29,18 @@ public protocol ElementCallPreferencesStoreProtocol: AnyObject {
     var membershipFormat: MatrixRTCMembershipFormat { get set }
     /// The codec the next call publishes video with; Auto by default (043 R16).
     var videoCodec: MatrixRTCVideoCodec { get set }
+    /// Whether the next call may take its LiveKit token from the homeserver's `get_token`; off by
+    /// default (spec 049).
+    var allowsLiveKitGetToken: Bool { get set }
+}
+
+public extension ElementCallPreferencesStoreProtocol {
+    /// Off and not kept, so a host's own store needs nothing for an option the core marks
+    /// temporary and will drop (spec 049). A host that wants the choice to stick implements it.
+    var allowsLiveKitGetToken: Bool {
+        get { false }
+        set { }
+    }
 }
 
 /// The preferences in `UserDefaults`: kept on this device, surviving a restart, shared with nothing
@@ -43,6 +55,7 @@ public final class ElementCallUserDefaultsPreferencesStore: ElementCallPreferenc
     static let soundEffectsVolumeKey = "io.element.call.preferences.soundEffectsVolume"
     static let membershipFormatKey = "io.element.call.preferences.membershipFormat"
     static let videoCodecKey = "io.element.call.preferences.videoCodec"
+    static let allowsLiveKitGetTokenKey = "io.element.call.preferences.allowsLiveKitGetToken"
     
     private let defaults: UserDefaults
     
@@ -78,5 +91,10 @@ public final class ElementCallUserDefaultsPreferencesStore: ElementCallPreferenc
     public var videoCodec: MatrixRTCVideoCodec {
         get { defaults.string(forKey: Self.videoCodecKey).flatMap(MatrixRTCVideoCodec.init(rawValue:)) ?? .auto }
         set { defaults.set(newValue.rawValue, forKey: Self.videoCodecKey) }
+    }
+    
+    public var allowsLiveKitGetToken: Bool {
+        get { defaults.bool(forKey: Self.allowsLiveKitGetTokenKey) }
+        set { defaults.set(newValue, forKey: Self.allowsLiveKitGetTokenKey) }
     }
 }

@@ -46,6 +46,7 @@ nonisolated struct AccessibilityIdentifierTests {
         #expect(ElementCallAccessibilityIdentifiers.developerOptionsSheet == "elementCall.developerOptionsSheet")
         #expect(ElementCallAccessibilityIdentifiers.developerOptionsClose == "elementCall.developerOptions.close")
         #expect(ElementCallAccessibilityIdentifiers.developerOptionsTileStats == "elementCall.developerOptions.tileStats")
+        #expect(ElementCallAccessibilityIdentifiers.developerOptionsLiveKitGetToken == "elementCall.developerOptions.liveKitGetToken")
         #expect(ElementCallAccessibilityIdentifiers.developerOptionsMembershipFormat(.msc) == "elementCall.developerOptions.membershipFormat.msc")
         #expect(ElementCallAccessibilityIdentifiers.developerOptionsMembershipFormat(.roomState) == "elementCall.developerOptions.membershipFormat.roomState")
         #expect(ElementCallAccessibilityIdentifiers.developerOptionsVideoCodec(.auto) == "elementCall.developerOptions.videoCodec.auto")

@@ -1,6 +1,7 @@
 "element_call_a11y_audio_output" = "Audio output";
 "element_call_a11y_back_camera" = "Back camera";
 "element_call_a11y_calling" = "Calling %1$@";
+"element_call_a11y_camera_not_allowed" = "Camera not allowed";
 "element_call_a11y_camera_off" = "Camera off";
 "element_call_a11y_camera_on" = "Camera on";
 "element_call_a11y_corner_bottom_left" = "Bottom left";
@@ -13,6 +14,7 @@
 "element_call_a11y_hand_raised_position" = "Hand raised, number %1$d in the queue";
 "element_call_a11y_hand_raised_state" = "Raised";
 "element_call_a11y_hang_up" = "Hang up";
+"element_call_a11y_lobby_camera" = "Your camera";
 "element_call_a11y_lower_hand" = "Lower hand";
 "element_call_a11y_media_connecting" = "Connecting";
 "element_call_a11y_media_key_invalid" = "Unable to decrypt";
@@ -95,6 +97,14 @@
 "element_call_interruptions" = "Service interruptions";
 "element_call_interruptions_resolved" = "Connection restored";
 "element_call_joining" = "Joining…";
+"element_call_lobby_call_ended" = "The call has ended";
+"element_call_lobby_call_in_progress" = "Group call in progress…";
+"element_call_lobby_join" = "Join call";
+"element_call_lobby_join_anyway" = "Join anyway";
+"element_call_lobby_loading" = "Loading call";
+"element_call_lobby_microphone_allow" = "Allow";
+"element_call_lobby_microphone_description" = "Allow access to the microphone to join.";
+"element_call_lobby_start" = "Start group call";
 "element_call_lower_hand" = "Lower hand";
 "element_call_more_title" = "More options";
 "element_call_ok" = "OK";

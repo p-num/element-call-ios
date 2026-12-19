@@ -21,6 +21,7 @@ struct ElementCallExampleCatalogue: View {
     var returningTo: String?
     let onPick: (ElementCallExampleFixture) -> Void
     let onPickScenario: (ElementCallExampleScenario) -> Void
+    @State private var isShowingCameraProbe = ProcessInfo.processInfo.arguments.contains(ElementCallExampleCameraProbe.launchArgument)
     /// Each row's identifier, which is also its scroll identity.
     static func rowID(_ fixture: ElementCallExampleFixture) -> String {
         "example.fixture.\(fixture.rawValue)"
@@ -75,6 +76,26 @@ struct ElementCallExampleCatalogue: View {
                     .id(Self.rowID(scenario))
                 }
             }
+            // Not fixtures: their keys are shared with Android's sample, and these are this
+            // phone's own hardware rather than a call.
+            Section("Diagnostics") {
+                Button {
+                    isShowingCameraProbe = true
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Camera probe").font(.body)
+                        Text("The real camera as a call opens it, with what decides which way up it is sent.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityElement(children: .combine)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("example.diagnostics.cameraProbe")
+            }
+        }
+        .fullScreenCover(isPresented: $isShowingCameraProbe) {
+            ElementCallExampleCameraProbe { isShowingCameraProbe = false }
         }
     }
     

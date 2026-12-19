@@ -119,6 +119,21 @@ struct ElementCallExampleRootView: View {
                     .transition(.opacity)
             }
         }
+        .overlay {
+            if let progress = host.labProgress {
+                ElementCallExampleLabProgress(message: progress) { host.cancelLab() }
+            }
+        }
+        .alert("The lab call did not open",
+               isPresented: Binding(get: { host.labError != nil }, set: {
+                   if !$0 {
+                       host.labError = nil
+                   }
+               })) {
+            Button("OK", role: .cancel) { }
+        } message: {
+            Text(host.labError ?? "")
+        }
         // The shape of the space, as the stage decides it, so our own pattern turns when the stage does.
         .onGeometryChange(for: Bool.self) { $0.size.width > $0.size.height } action: { video.setLandscape($0) }
         // Presenting the call is the host's to animate, so the harness does what a host would: a
@@ -166,6 +181,11 @@ struct ElementCallExampleRootView: View {
             // The shipping view, not the harness one: a connecting state is the one thing a real
             // view model can render without a joined call, so there is no reason to fake it.
             ElementCallScreen(viewModel: viewModel)
+        case .lobby(let viewModel):
+            // The shipping view over the real controller's lobby, whose camera opens no device here:
+            // our tile draws the test pattern, through the lobby and into the call (045 C25).
+            ElementCallScreen(viewModel: viewModel)
+                .environment(\.elementCallPreviewVideo, video.source)
         case .scripted(let viewModel, let playback):
             // The shipping view over a scripted call: tiles marked with video draw the test
             // pattern, because the scripted session has no pictures of its own.

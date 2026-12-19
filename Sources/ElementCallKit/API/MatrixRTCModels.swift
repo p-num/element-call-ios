@@ -635,6 +635,8 @@ public nonisolated struct MatrixRTCReceiveStats: Sendable, Hashable {
     public let framesDropped: UInt64
     public let totalSamplesReceived: UInt64
     public let concealedSamples: UInt64
+    /// The codec being decoded, as a MIME type (`video/VP9`, `audio/opus`); nil until a report names one.
+    public let codec: String?
     
     /// Concealment rising in step with samples received means the silence being played is fabricated.
     public var concealedFraction: Float? {

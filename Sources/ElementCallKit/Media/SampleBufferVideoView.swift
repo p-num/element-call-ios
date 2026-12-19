@@ -30,7 +30,8 @@ public final class SampleBufferVideoView: UIView {
     /// ``clear()``. Unlike ``onAspectChange`` it does not wait for the aspect to *change*, so it
     /// still fires for a stream whose shape matches the one before it.
     public var onFirstFrame: (() -> Void)?
-    private var lastReportedSize: CGSize = .zero
+    /// The size last passed to ``onPixelSizeChange``, zero before the first layout.
+    public private(set) var lastReportedSize: CGSize = .zero
     
     private let displayLayer = AVSampleBufferDisplayLayer()
     private let renderer: SampleBufferRenderer

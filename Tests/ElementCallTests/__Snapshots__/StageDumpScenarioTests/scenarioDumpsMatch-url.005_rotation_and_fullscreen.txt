@@ -166,7 +166,7 @@ rank slot      rect                 vis      detail constraints
 == 11s 11s    tick
 window ranks 0..<8 also M#  composed 0  subscribed 0  spotlight -  fullscreen -
 rank slot      rect                 vis      detail constraints
-0    hidden    -                    released detail enabled hidden auto
+0    hidden    -                    released detail disabled hidden 784x448
 1    hidden    -                    released detail enabled hidden auto
 2    hidden    -                    released detail enabled hidden auto
 3    hidden    -                    released detail enabled hidden auto
@@ -186,7 +186,7 @@ rank slot      rect                 vis      detail constraints
 == 11s 11s    restore
 window ranks 2..<15 also M#  composed 15  subscribed 12  spotlight M#*  fullscreen -
 rank slot      rect                 vis      detail constraints
-0    hidden    -                    released detail enabled hidden auto
+0    hidden    -                    released detail disabled hidden 784x448
 1    spot      0,286,393,221        live     detail enabled visible 784x448
 2    grid 0,1  203,253,175,131      live     detail enabled visible 352x256
 3    grid 1,0  16,396,175,131       live     detail enabled visible 352x256

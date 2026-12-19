@@ -129,6 +129,13 @@ nonisolated extension MatrixRTCCallIntent {
         case .video: self = .video
         }
     }
+    
+    var ffi: FfiCallIntent {
+        switch self {
+        case .audio: .audio
+        case .video: .video
+        }
+    }
 }
 
 nonisolated extension MatrixRTCConnectionLossReason {
@@ -352,7 +359,8 @@ nonisolated extension MatrixRTCReceiveStats {
                   framesDecoded: stats.framesDecoded,
                   framesDropped: stats.framesDropped,
                   totalSamplesReceived: stats.totalSamplesReceived,
-                  concealedSamples: stats.concealedSamples)
+                  concealedSamples: stats.concealedSamples,
+                  codec: MatrixRTCBindings.codec(stats))
     }
 }
 

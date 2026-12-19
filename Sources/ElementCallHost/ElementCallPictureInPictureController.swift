@@ -336,7 +336,12 @@ final class ElementCallPictureInPictureController: NSObject, AVPictureInPictureC
         if candidate.memberID == call.localMemberID {
             call.localVideo.attach(videoView.slot)
         } else {
-            call.attachVideo(videoView.slot, memberID: candidate.memberID, kind: candidate.kind.videoStreamKind)
+            call.attachVideo(videoView.slot, memberID: candidate.memberID, kind: candidate.kind.videoStreamKind, isOutsideStage: true)
+            // The view reports its size only when that changes, and switching speaker does not
+            // change it: without this the new stream is asked for at whatever size it last had.
+            if videoView.lastReportedSize.width > 0 {
+                call.reportDrawnSize(videoView.lastReportedSize, slot: videoView.slot, memberID: candidate.memberID, kind: candidate.kind.videoStreamKind)
+            }
         }
         attached = candidate
         logger?.log(.info, "picture in picture showing \(candidate.memberID) (\(candidate.kind))")
@@ -347,7 +352,7 @@ final class ElementCallPictureInPictureController: NSObject, AVPictureInPictureC
         if attached.memberID == call.localMemberID {
             call.localVideo.detach(videoView.slot)
         } else {
-            call.detachVideo(videoView.slot, memberID: attached.memberID, kind: attached.kind.videoStreamKind)
+            call.detachVideo(videoView.slot, memberID: attached.memberID, kind: attached.kind.videoStreamKind, isOutsideStage: true)
         }
         self.attached = nil
         videoView.clear()
