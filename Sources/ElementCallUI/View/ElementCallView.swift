@@ -264,6 +264,7 @@ struct ElementCallView: View {
     
     private func interruptionBanner(_ notice: ElementCallInterruptionNotice) -> some View {
         let message = notice.message
+        let showsResumeButton = notice.kind == .onHold && notice.name == nil && context.viewState.canResumeHeldCall
         let accent: Color = notice.kind == .unavailable
             ? Color(red: 0.94, green: 0.27, blue: 0.27)
             : Color(red: 0.96, green: 0.62, blue: 0.04)
@@ -272,7 +273,7 @@ struct ElementCallView: View {
         case .resuming: "arrow.clockwise.circle.fill"
         case .unavailable: "exclamationmark.triangle.fill"
         }
-        return HStack(spacing: 10) {
+        let pill = HStack(spacing: 10) {
             Image(systemName: iconName)
                 .font(.system(size: 20, weight: .semibold))
                 .foregroundStyle(accent)
@@ -293,6 +294,19 @@ struct ElementCallView: View {
                     Text(message)
                 }
             }
+            if showsResumeButton {
+                Button {
+                    context.send(viewAction: .resumeHeldCall)
+                } label: {
+                    Text(LetroL10n.resumeHold)
+                        .font(style.theme.bodySMSemibold)
+                        .foregroundStyle(Color(red: 0.08, green: 0.09, blue: 0.12))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(accent, in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
         }
         .font(style.theme.bodyLGSemibold)
         .foregroundStyle(.white)
@@ -305,12 +319,20 @@ struct ElementCallView: View {
                 .strokeBorder(accent, lineWidth: 1.5)
         }
         .shadow(color: .black.opacity(0.42), radius: 12, y: 4)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(message))
+        .allowsHitTesting(showsResumeButton)
+        return Group {
+            if showsResumeButton {
+                pill
+                    .accessibilityElement(children: .contain)
+            } else {
+                pill
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(Text(message))
+            }
+        }
         .padding(.horizontal, 16)
         .padding(.bottom, floatingControlsClearance + 12)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-        .allowsHitTesting(false)
         .onChange(of: message, initial: true) { _, text in
             AccessibilityNotification.Announcement(text).post()
         }

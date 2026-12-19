@@ -134,7 +134,7 @@ public enum ElementCallPreviewFixtures {
         let own = tile("Alice", isLocal: true, hasVideo: !isAudioCall)
         var state = connected(tiles: isMediaUp ? [own] : [], isDirect: true)
         state.roomName = "Bob"
-        state.connection = .calling(callee: bob.userID, ring: .ringing(sentAt: .distantPast, lifetime: .seconds(90)))
+        state.connection = .calling(callee: bob.userID, ring: .ringing(eventID: "$invite", sentAt: .distantPast, lifetime: .seconds(90)))
         state.callee = ElementCallMemberProfile(userID: bob.userID, displayName: "Bob", avatarURL: nil)
         state.isAudioCall = isAudioCall
         state.isCameraEnabled = !isAudioCall

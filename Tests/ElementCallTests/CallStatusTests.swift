@@ -47,9 +47,9 @@ struct CallStatusTests {
     
     @Test
     func theCoresStatusIsMappedToDatesAndDurations() {
-        let ringing = MatrixRTCCallStatus(.calling(callee: callee, ring: .scriptedRing(eventID: "$direct", sentAtMs: 1500, lifetimeMs: 90000), media: .connected(degraded: true)))
+        let ringing = MatrixRTCCallStatus(.calling(callee: callee, ring: .ringing(eventId: "$invite", sentAtMs: 1500, lifetimeMs: 90000), media: .connected(degraded: true)))
         #expect(ringing == .calling(callee: callee,
-                                    ring: .ringing(sentAt: Date(timeIntervalSince1970: 1.5), lifetime: .seconds(90)),
+                                    ring: .ringing(eventID: "$invite", sentAt: Date(timeIntervalSince1970: 1.5), lifetime: .seconds(90)),
                                     media: .connected(isDegraded: true)))
         #expect(ringing.isDegraded)
         
@@ -67,19 +67,15 @@ struct CallStatusTests {
         let fixture = start(status: .calling(callee: callee, ring: .sending, media: .connecting))
         #expect(fixture.controller.connection == .calling(callee: callee, ring: .sending))
         
-        fixture.rtcCall.statusSubscription.push(.calling(callee: callee, ring: .scriptedRing(eventID: "$direct", sentAtMs: 10000, lifetimeMs: 90000), media: .connected(degraded: false)))
-        try await waitUntil { fixture.call.status == .calling(callee: callee, ring: .ringing(sentAt: Date(timeIntervalSince1970: 10), lifetime: .seconds(90)), media: .connected(isDegraded: false)) }
+        fixture.rtcCall.statusSubscription.push(.calling(callee: callee, ring: .ringing(eventId: "$invite", sentAtMs: 10000, lifetimeMs: 90000), media: .connected(degraded: false)))
+        try await waitUntil { fixture.call.status == .calling(callee: callee, ring: .ringing(eventID: "$invite", sentAt: Date(timeIntervalSince1970: 10), lifetime: .seconds(90)), media: .connected(isDegraded: false)) }
         #expect(fixture.controller.connection == .calling(callee: callee, ring: .sending))
         #expect(!fixture.call.audio.isRingbackWanted)
         fixture.controller.confirmRemoteRinging()
         fixture.controller.confirmRemoteRinging()
         #expect(fixture.call.audio.isRingbackWanted)
-        try await waitUntil { fixture.controller.connection == .calling(callee: callee, ring: .ringing(sentAt: Date(timeIntervalSince1970: 10), lifetime: .seconds(90))) }
-        #if MATRIX_RTC_0_6
-        #expect(fixture.call.ringEventID == "$direct")
-        #else
-        #expect(fixture.call.ringEventID == nil)
-        #endif
+        try await waitUntil { fixture.controller.connection == .calling(callee: callee, ring: .ringing(eventID: "$invite", sentAt: Date(timeIntervalSince1970: 10), lifetime: .seconds(90))) }
+        #expect(fixture.call.ringEventID == "$invite")
         #expect(fixture.controller.connectedAt == nil)
         #expect(!fixture.system.requests.contains(.connected(roomID: roomID)))
         
@@ -297,7 +293,7 @@ struct CallStatusTests {
         let fixture = start(status: .calling(callee: callee, ring: .sending, media: .connecting))
         fixture.controller.confirmRemoteRinging()
         #expect(!fixture.call.audio.isRingbackWanted)
-        fixture.rtcCall.statusSubscription.push(.calling(callee: callee, ring: .scriptedRing(eventID: "$direct", sentAtMs: 1000, lifetimeMs: 30000), media: .connecting))
+        fixture.rtcCall.statusSubscription.push(.calling(callee: callee, ring: .ringing(eventId: "$invite", sentAtMs: 1000, lifetimeMs: 30000), media: .connecting))
         try await waitUntil { fixture.call.audio.isRingbackWanted }
         var endings: [MatrixRTCEndReason] = []
         fixture.controller.onCallEnding = { endings.append($0) }
@@ -311,7 +307,7 @@ struct CallStatusTests {
     
     @Test
     func initialSentRingIsSilentAndDeclineWinsOverHangUp() async throws {
-        let fixture = start(status: .calling(callee: callee, ring: .scriptedRing(eventID: "$direct", sentAtMs: 1000, lifetimeMs: 30000), media: .connecting))
+        let fixture = start(status: .calling(callee: callee, ring: .ringing(eventId: "$invite", sentAtMs: 1000, lifetimeMs: 30000), media: .connecting))
         #expect(!fixture.call.audio.isRingbackWanted)
         #expect(fixture.controller.connection == .calling(callee: callee, ring: .sending))
         var endings: [MatrixRTCEndReason] = []
@@ -325,7 +321,7 @@ struct CallStatusTests {
     
     @Test
     func waitingLabelUsesTheDeclaredType() {
-        let ring = MatrixRTCRingPhase.ringing(sentAt: .now, lifetime: .seconds(60))
+        let ring = MatrixRTCRingPhase.ringing(eventID: "$invite", sentAt: .now, lifetime: .seconds(60))
         #expect(MatrixRTCRingPhase.sending.progressLabel(isAudioCall: true) == "Voice call · Calling…")
         #expect(MatrixRTCRingPhase.sending.progressLabel(isAudioCall: false) == "Video call · Calling…")
         #expect(ring.progressLabel(isAudioCall: true) == "Voice call · Ringing…")

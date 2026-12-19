@@ -89,10 +89,11 @@ nonisolated extension MatrixRTCCallStatus {
 
 nonisolated extension MatrixRTCRingPhase {
     init(_ phase: FfiRingPhase) {
-        if let notification = phase.notification {
-            self = .ringing(sentAt: Date(milliseconds: notification.sentAt), lifetime: .milliseconds(notification.lifetime))
-        } else {
+        switch phase {
+        case .sending:
             self = .sending
+        case .ringing(let eventID, let sentAt, let lifetime):
+            self = .ringing(eventID: eventID, sentAt: Date(milliseconds: sentAt), lifetime: .milliseconds(lifetime))
         }
     }
 }

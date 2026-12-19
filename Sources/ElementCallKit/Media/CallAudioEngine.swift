@@ -151,6 +151,9 @@ final nonisolated class CallAudioEngine: @unchecked Sendable {
         queue.async { [weak self] in
             guard let self else { return }
             soundEffectBlock = boxed
+            // Decoding can finish before activation or during teardown. Accessing mainMixerNode
+            // then opens the output device. startNow installs the saved block on each start.
+            guard runState == .running else { return }
             attachSoundEffectNode()
         }
     }

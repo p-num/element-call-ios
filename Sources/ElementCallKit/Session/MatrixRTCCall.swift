@@ -43,7 +43,11 @@ public final class MatrixRTCCall {
     /// core leaves by itself on a decline, a ring nobody answered or the other side hanging up.
     public private(set) var status: MatrixRTCCallStatus
     /// The ringing notification's ID when supplied by the core.
-    public private(set) var ringEventID: String?
+    public var ringEventID: String? {
+        guard case .calling(_, .ringing(let eventID, _, _), _) = status else { return nil }
+        return eventID
+    }
+    
     /// Every change of ``status``, starting after the value it had at the join.
     public let statusUpdates: AsyncStream<MatrixRTCCallStatus>
     @ObservationIgnored private let statusContinuation: AsyncStream<MatrixRTCCallStatus>.Continuation
@@ -77,9 +81,7 @@ public final class MatrixRTCCall {
         localMemberID = rtcCall.memberId()
         legacyJoinID = rtcCall.legacyJoinId()
         intent = MatrixRTCCallIntent(rtcCall.callIntent())
-        let initialStatus = rtcCall.status()
-        ringEventID = initialStatus.ringEventID
-        status = MatrixRTCCallStatus(initialStatus)
+        status = MatrixRTCCallStatus(rtcCall.status())
         (statusUpdates, statusContinuation) = AsyncStream.makeStream(bufferingPolicy: .unbounded)
         playSounds(for: status)
     }
@@ -100,7 +102,6 @@ public final class MatrixRTCCall {
             let subscription = rtcCall.subscribeStatus()
             while let status = await subscription.next() {
                 guard !Task.isCancelled else { return }
-                self?.ringEventID = status.ringEventID
                 self?.updateStatus(MatrixRTCCallStatus(status))
             }
             self?.statusContinuation.finish()
@@ -324,12 +325,5 @@ public final class MatrixRTCCall {
         for observer in membershipObservers.values {
             observer.yield(members)
         }
-    }
-}
-
-private nonisolated extension FfiCallStatus {
-    var ringEventID: String? {
-        guard case .calling(_, let phase, _) = self else { return nil }
-        return phase.notification?.eventID
     }
 }

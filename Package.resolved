@@ -1,5 +1,5 @@
 {
-  "originHash" : "d8f216e1bf78eaa5a0b696f97590979429ba7c8b5d62217617bbd8b20d6f07b6",
+  "originHash" : "261cbe5e8c620dd0a74a740ecff23b2190c7110ec066138d8d78da0cad297c51",
   "pins" : [
     {
       "identity" : "compound-design-tokens",
@@ -15,7 +15,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://git.postnumber.com/letro/letro-rust-rtc",
       "state" : {
-        "revision" : "36e929ad04123f73cdac0863760e04fe5a480c20"
+        "revision" : "c866b61fc202d9ed33582e7c4eb79ee826b043ed",
+        "version" : "0.5.0-rc.11-letro.5"
       }
     },
     {

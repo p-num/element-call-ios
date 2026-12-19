@@ -707,7 +707,7 @@ extension ElementCallSmallCallLayoutTests {
         #expect(ElementCallScreenViewModel(controller: reconnecting).context.viewState.outgoingRingPhase == nil)
         let refused = ElementCallController.fake(connection: .failed(.microphoneRefused), room: room)
         #expect(ElementCallScreenViewModel(controller: refused).context.viewState.outgoingRingPhase == nil)
-        let ring = MatrixRTCRingPhase.ringing(sentAt: .now, lifetime: .seconds(30))
+        let ring = MatrixRTCRingPhase.ringing(eventID: "$invite", sentAt: .now, lifetime: .seconds(30))
         let ringing = ElementCallController.fake(connection: .calling(callee: "@bob:example.org", ring: ring), room: room)
         #expect(ElementCallScreenViewModel(controller: ringing).context.viewState.outgoingRingPhase == ring)
     }

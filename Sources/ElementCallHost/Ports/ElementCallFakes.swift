@@ -107,6 +107,7 @@ public final class ElementCallFakeSystem: ElementCallSystemProvidingProtocol {
         case disconnected(roomID: String)
         case end(roomID: String, reason: ElementCallEndReason)
         case microphone(enabled: Bool, roomID: String)
+        case resume(roomID: String)
     }
     
     public private(set) var requests: [Request] = []
@@ -140,6 +141,10 @@ public final class ElementCallFakeSystem: ElementCallSystemProvidingProtocol {
     
     public func setMicrophoneEnabled(_ enabled: Bool, roomID: String) {
         requests.append(.microphone(enabled: enabled, roomID: roomID))
+    }
+    
+    public func resumeCall(roomID: String) {
+        requests.append(.resume(roomID: roomID))
     }
 }
 

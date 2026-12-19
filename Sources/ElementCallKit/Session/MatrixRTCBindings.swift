@@ -40,28 +40,3 @@ package nonisolated enum MatrixRTCBindings {
         #endif
     }
 }
-
-nonisolated extension FfiRingPhase {
-    /// A sent ring still needs the peer's receipt before the host confirms ringing.
-    var notification: (eventID: String?, sentAt: UInt64, lifetime: UInt64)? {
-        switch self {
-        case .sending:
-            nil
-        #if MATRIX_RTC_0_6
-        case .ringing(let eventID, let sentAt, let lifetime):
-            (eventID, sentAt, lifetime)
-        #else
-        case .ringing(let sentAt, let lifetime):
-            (nil, sentAt, lifetime)
-        #endif
-        }
-    }
-    
-    static func scriptedRing(eventID: String, sentAtMs: UInt64, lifetimeMs: UInt64) -> FfiRingPhase {
-        #if MATRIX_RTC_0_6
-        .ringing(eventId: eventID, sentAtMs: sentAtMs, lifetimeMs: lifetimeMs)
-        #else
-        .ringing(sentAtMs: sentAtMs, lifetimeMs: lifetimeMs)
-        #endif
-    }
-}

@@ -567,6 +567,49 @@ struct SystemInterruptionTests {
         #expect(!fixture.call.hasVideo)
     }
     
+    @Test
+    func callKitHeldStateExposesResumeActionAndForwardsToSystemPort() async throws {
+        let system = ElementCallFakeSystem()
+        let room = ElementCallFakeRoom(roomID: "!held:example.org", displayName: "Held Call", isDirect: true)
+        let transport = FakeMediaSession()
+        let call = MatrixRTCMediaSession(localMemberID: "me", mediaSession: transport, capturesCamera: false, capturesMicrophone: false)
+        let controller = ElementCallController(backend: ElementCallFakeMatrixBackend(),
+                                               system: system,
+                                               options: .init(),
+                                               style: .stock,
+                                               logger: nil,
+                                               preferences: ElementCallFakePreferencesStore(),
+                                               permissions: ElementCallFakeMediaPermissions())
+        controller.isAudioEnabled = false
+        controller.setPreviewState(callData: .init(isAudioCall: true, isStartingCall: true),
+                                   room: room,
+                                   connection: .connected,
+                                   call: call)
+        let viewModel = ElementCallScreenViewModel(controller: controller)
+        
+        // Non-CallKit interruption must not expose CallKit Resume or invoke system.resumeCall.
+        controller.setSystemInterrupted(true, isHeldByCallKit: false)
+        try await waitForMediaState { viewModel.context.viewState.isSystemInterrupted }
+        #expect(!controller.isCallKitHeld)
+        #expect(!viewModel.context.viewState.canResumeHeldCall)
+        viewModel.context.send(viewAction: .resumeHeldCall)
+        #expect(system.requests.isEmpty)
+        
+        // CallKit hold enables Resume even when already interrupted, and forwards to system.resumeCall.
+        controller.setSystemInterrupted(true, isHeldByCallKit: true)
+        try await waitForMediaState { viewModel.context.viewState.canResumeHeldCall }
+        #expect(controller.isCallKitHeld)
+        viewModel.context.send(viewAction: .resumeHeldCall)
+        #expect(system.requests == [.resume(roomID: "!held:example.org")])
+        
+        // Clearing interruption clears CallKit hold and disables Resume.
+        controller.setSystemInterrupted(false, isHeldByCallKit: false)
+        try await waitForMediaState { !viewModel.context.viewState.canResumeHeldCall && !viewModel.context.viewState.isSystemInterrupted }
+        #expect(!controller.isCallKitHeld)
+        viewModel.context.send(viewAction: .resumeHeldCall)
+        #expect(system.requests == [.resume(roomID: "!held:example.org")])
+    }
+    
     private struct Fixture {
         let transport: FakeMediaSession
         let call: MatrixRTCMediaSession

@@ -67,8 +67,25 @@ public nonisolated enum CallAudioSessionConfigurator {
         try AVAudioSession.sharedInstance().setActive(true, options: [])
     }
     
+    /// Use the same generation when the call releases the session.
+    public static func activateAsync(_ generation: CallAudioSessionGeneration) async throws {
+        try await selfManagedSession.activate(generation)
+    }
+    
     public static func deactivate() {
         try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+    }
+    
+    public static func deactivateAsync(_ generation: CallAudioSessionGeneration) async {
+        await selfManagedSession.deactivate(generation)
+    }
+    
+    private static let selfManagedSession = SelfManagedAudioSession { active in
+        if active {
+            try activate()
+        } else {
+            deactivate()
+        }
     }
     
     /// Speaker vs. whatever the system would pick (earpiece, headset, Bluetooth).

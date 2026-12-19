@@ -176,6 +176,8 @@ public final class ElementCallController {
     /// (034 R13, R35, R37). Empty until some cause has lasted ``interruptionHold``, and emptied
     /// the moment none is left.
     public private(set) var interruptions: [ElementCallInterruption] = []
+    /// Whether the host's CallKit session currently holds this call so the UI can offer Resume.
+    public private(set) var isCallKitHeld = false
     
     /// How long a cause has to last before the list shows it. The indicator is an alarm for the
     /// whole call: a blip shorter than this is nothing the user can act on, an indicator that
@@ -970,6 +972,7 @@ public final class ElementCallController {
         case waiting, active, deactivated
     }
     
+    private var selfManagedAudio: CallAudioSessionGeneration?
     private var audioSessionState: AudioSessionState = .waiting
     private var isSystemInterrupted = false
     private var isMediaSuspended: Bool {
@@ -978,6 +981,7 @@ public final class ElementCallController {
     
     private func resetInterruptionForNewCall() {
         isSystemInterrupted = false
+        isCallKitHeld = false
         // Activation can span calls. A deactivation from the previous call cannot put this one on hold.
         if audioSessionState == .deactivated {
             audioSessionState = .waiting
@@ -986,10 +990,21 @@ public final class ElementCallController {
     
     /// Suspends capture and playback while another call or system audio owns the device.
     /// The host reports availability independently of CallKit's audio session callbacks.
-    public func setSystemInterrupted(_ interrupted: Bool) {
-        guard isInCall, !isEnding, !isEndingCall, isSystemInterrupted != interrupted else { return }
+    public func setSystemInterrupted(_ interrupted: Bool, isHeldByCallKit: Bool = false) {
+        guard isInCall, !isEnding, !isEndingCall else { return }
+        let held = interrupted && isHeldByCallKit
+        if isCallKitHeld != held {
+            isCallKitHeld = held
+        }
+        guard isSystemInterrupted != interrupted else { return }
         isSystemInterrupted = interrupted
         updateMediaAvailability()
+    }
+    
+    /// Asks the host's CallKit session to take a held call off hold.
+    public func resumeHeldCall() {
+        guard isInCall, !isEnding, !isEndingCall, isCallKitHeld, let roomID = room?.roomID else { return }
+        system.resumeCall(roomID: roomID)
     }
     
     /// The system activated the audio session. It may happen before or after media connects, so the
@@ -1226,6 +1241,11 @@ public final class ElementCallController {
         // what takes the audio session away. A failure keeps it up instead, brought back from a
         // minimized call if need be, since the reason is on the call screen (034 R27).
         let endedGeneration = callGeneration
+        let endedAudio = selfManagedAudio
+        selfManagedAudio = nil
+        if endedAudio != nil {
+            audioSessionState = .waiting
+        }
         isEndingCall = false
         if case .failed(.other) = connection, !isOpenedOnLobby {
             actionsSubject.send(.ended)
@@ -1246,18 +1266,12 @@ public final class ElementCallController {
                 system.endCall(roomID: roomID, reason: systemReason)
             }
         }
-        guard callGeneration == endedGeneration else { return }
-        // Paired with the activation in `activateAudio` through the same predicate, so the two
-        // cannot disagree about which platforms they apply to and leave the session up. Not under
-        // a call started while the sound played out, which has the session now.
-        if isAudioEnabled, CallAudioSessionConfigurator.isSelfActivating, !isInCall {
-            CallAudioSessionConfigurator.deactivate()
-            // Only where we own the session. On device CallKit owns it and reports the
-            // deactivation through `didDeactivate`; clearing the flag here instead would mean a
-            // second call starting before that arrives never sees an activation of its own, and
-            // `startAudioIfReady` would refuse to start audio for a call that is otherwise fine.
-            audioSessionState = .waiting
+        // Dismissal may have started another call. Release only this call's audio ticket.
+        if let endedAudio {
+            await CallAudioSessionConfigurator.deactivateAsync(endedAudio)
         }
+        guard callGeneration == endedGeneration else { return }
+        isCallKitHeld = false
     }
     
     /// Back to idle once the screen has gone; a new call can start.
@@ -1541,7 +1555,12 @@ extension ElementCallController {
                       cameraAccess: (() async -> Bool)? = nil) async {
         let generation = callGeneration
         guard isCurrentCall(generation), self.call === call, !call.hasEnded else { return }
-        prepareAudio?()
+        if let prepareAudio {
+            prepareAudio()
+        } else {
+            await activateAudio(generation: generation)
+            guard isCurrentCall(generation), self.call === call, !call.hasEnded else { return }
+        }
         // Read current control intent rather than the fresh media session's initial defaults.
         do {
             try await call.publishMicrophone(muted: pendingMicrophoneMuted)
@@ -1584,33 +1603,6 @@ extension ElementCallController {
             guard pendingCameraEnabled else { return }
             await applyCameraEnabled(true, on: call)
         }
-    }
-    
-    /// Where nothing else owns the session, we do: the simulator, and an iOS app on macOS, where the
-    /// host's system-call port is inert because CallKit is unavailable. Runtime rather than `#if`,
-    /// because an iOS-on-Mac binary is indistinguishable from an iOS one at compile time. On a
-    /// device the system usually activated the session while we were still joining.
-    ///
-    /// Off the main thread, as CallKit's activation is: activating blocks, and from a lobby this runs
-    /// while the preview is moving into our tile (045 R24).
-    private func activateAudio(generation: UUID) async {
-        guard isCurrentCall(generation) else { return }
-        guard isAudioEnabled else { return }
-        // Where nothing else owns the session, we do: the simulator, and an iOS app on macOS,
-        // where the host's system-call port is inert because CallKit is unavailable. Runtime
-        // rather than `#if`, because an iOS-on-Mac binary is indistinguishable from an iOS one at
-        // compile time.
-        if CallAudioSessionConfigurator.isSelfActivating {
-            do {
-                try await Task.detached(priority: .userInitiated) { try CallAudioSessionConfigurator.activate() }.value
-                guard isCurrentCall(generation) else { return }
-                audioSessionState = .active
-            } catch {
-                log(.error, "could not activate the audio session: \(error)")
-            }
-        }
-        // The system usually activated the session while we were still joining.
-        startAudioIfReady()
     }
     
     func installMediaSession(_ call: MatrixRTCMediaSession) {
@@ -1867,6 +1859,30 @@ extension ElementCallController {
         } else {
             .connectionLost(loss)
         }
+    }
+}
+
+private extension ElementCallController {
+    func activateAudio(generation: UUID) async {
+        guard isCurrentCall(generation), isAudioEnabled else { return }
+        // Where nothing else owns the session, we do: the simulator, and an iOS app on macOS,
+        // where the host's system-call port is inert because CallKit is unavailable. Runtime
+        // rather than `#if`, because an iOS-on-Mac binary is indistinguishable from an iOS one at
+        // compile time.
+        if CallAudioSessionConfigurator.isSelfActivating {
+            let ticket = CallAudioSessionGeneration()
+            selfManagedAudio = ticket
+            do {
+                try await CallAudioSessionConfigurator.activateAsync(ticket)
+                guard isCurrentCall(generation) else { return }
+                audioSessionState = .active
+            } catch {
+                log(.error, "could not activate the audio session: \(error)")
+            }
+        }
+        guard isCurrentCall(generation) else { return }
+        // The system usually activated the session while we were still joining.
+        startAudioIfReady()
     }
 }
 

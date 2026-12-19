@@ -198,6 +198,11 @@ public final class ElementCallScreenContext {
                 // A fixture screen has no permissions of its own, and no lobby to join from: the
                 // lobby's fixtures run the real controller.
                 break
+            case .resumeHeldCall:
+                context.viewState.isSystemInterrupted = false
+                context.viewState.canResumeHeldCall = false
+                context.viewState.captureInterruption = nil
+                onHostAction?(action)
             case .minimize, .hangUp, .dismiss:
                 context.viewState.presentedSheet = nil
                 onHostAction?(action)
@@ -221,14 +226,17 @@ public final class ElementCallScreenContext {
 
 extension ElementCallScreenViewState {
     mutating func updateCaptureInterruption(isSystemInterrupted: Bool = false,
+                                            isCallKitHeld: Bool = false,
                                             microphone: MatrixRTCMediaRecoveryState,
                                             camera: MatrixRTCMediaRecoveryState) {
         guard connection == .connected, !isOwnMediaReconnecting else {
             self.isSystemInterrupted = false
+            canResumeHeldCall = false
             captureInterruption = nil
             return
         }
         self.isSystemInterrupted = isSystemInterrupted
+        canResumeHeldCall = isSystemInterrupted && isCallKitHeld
         if isSystemInterrupted {
             captureInterruption = LetroL10n.onHold
             return
@@ -414,6 +422,8 @@ public final class ElementCallScreenViewModel {
             controller.hangUp()
         case .dismiss:
             controller.reset()
+        case .resumeHeldCall:
+            controller.resumeHeldCall()
         case .openSettings:
             controller.openSettings()
         }
@@ -525,6 +535,7 @@ public final class ElementCallScreenViewModel {
         state.isOpenedOnLobby = controller.isOpenedOnLobby
         state.lobby = lobbyViewState()
         state.updateCaptureInterruption(isSystemInterrupted: controller.call?.isSystemInterrupted == true,
+                                        isCallKitHeld: controller.isCallKitHeld,
                                         microphone: controller.call?.microphoneRecovery ?? .ready,
                                         camera: controller.call?.cameraRecovery ?? .ready)
         
