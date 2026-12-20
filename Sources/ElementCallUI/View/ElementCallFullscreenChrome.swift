@@ -117,7 +117,10 @@ struct ElementCallFloatingControls: View {
     /// How far up from the safe area it sits; the stage keeps the grid's end clear of it.
     static let edgePadding: CGFloat = 12
     static let clearance: CGFloat = ElementCallControlsView.thickness + edgePadding
-    private static let bannerSpacing: CGFloat = 8
+    /// Between the bar and the lobby's Join.
+    static let lobbySpacing: CGFloat = 8
+    /// In the lobby, Join is under the bar: what the preview keeps clear of, above the safe area.
+    static let lobbyClearance: CGFloat = clearance + lobbySpacing + ElementCallLobbyJoinButton.height
     
     private static func showsBanner(in state: ElementCallScreenViewState) -> Bool {
         state.showsRaisedHandBanner && state.presentedSheet != .reactions
@@ -126,11 +129,12 @@ struct ElementCallFloatingControls: View {
     /// A hand can still be up when a group shrinks to two. Keep the floating tile clear of
     /// the lower-hand button without moving the grid.
     static func floatingClearance(in state: ElementCallScreenViewState, raisedHandHeight: CGFloat) -> CGFloat {
-        showsBanner(in: state) ? clearance + bannerSpacing + raisedHandHeight : clearance
+        showsBanner(in: state) ? clearance + lobbySpacing + raisedHandHeight : clearance
     }
     
     var body: some View {
-        VStack(spacing: Self.bannerSpacing) {
+        let lobby = context.viewState.lobby
+        VStack(spacing: Self.lobbySpacing) {
             Spacer()
             if Self.showsBanner(in: context.viewState) {
                 ElementCallRaisedHandBanner(context: context)
@@ -138,9 +142,18 @@ struct ElementCallFloatingControls: View {
                     .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             }
             ElementCallControlsView(context: context, axis: .horizontal)
-                .padding(.bottom, Self.edgePadding)
+                .padding(.bottom, lobby == nil ? Self.edgePadding : 0)
+            if let lobby {
+                // Fades at the tap while the bar grows the call's buttons in place (045 R24).
+                ElementCallLobbyJoinButton(lobby: lobby) { context.send(viewAction: .join) }
+                    .frame(maxWidth: ElementCallStageLayout.lobbyMaximumWidth)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, Self.edgePadding)
+                    .transition(.opacity)
+            }
         }
         .animation(.easeInOut(duration: 0.25), value: context.viewState.showsRaisedHandBanner)
+        .animation(.easeInOut(duration: 0.3), value: lobby == nil)
     }
 }
 

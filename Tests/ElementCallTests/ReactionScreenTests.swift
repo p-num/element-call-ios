@@ -24,6 +24,7 @@ struct ReactionScreenTests {
     func aBubbleIsNamedAsTheSendersTileIs() async throws {
         let screen = try await Screen()
         screen.react(from: "BOB")
+        #expect(try await screen.bubbleNames(count: 1) == ["Bob"])
         screen.react(from: "CAROL")
         let names = try await screen.bubbleNames(count: 2)
         // Bob has a display name; Carol has none, so her Matrix ID, as on her tile.
@@ -36,6 +37,7 @@ struct ReactionScreenTests {
     func oursIsYouAndAnotherDeviceOfOursIsOurName() async throws {
         let screen = try await Screen()
         screen.react(from: Screen.localMemberID)
+        #expect(try await screen.bubbleNames(count: 1) == ["You"])
         screen.react(from: "ME")
         let names = try await screen.bubbleNames(count: 2)
         #expect(names == ["You", "Valère"])
@@ -109,7 +111,7 @@ struct ReactionScreenTests {
         let screen = try await Screen()
         screen.viewModel.context.send(viewAction: .present(.preferences))
         
-        screen.controller.setPreviewState(callData: .init(isAudioCall: false, isStartingCall: true),
+        screen.controller.setPreviewState(callData: .init(intent: .video, isStartingCall: true, skipsLobby: true),
                                           room: screen.room, connection: .ended(.left))
         try await waitUntil { screen.viewModel.context.viewState.presentedSheet == nil }
     }
@@ -170,7 +172,7 @@ struct ReactionScreenTests {
                                                system: ElementCallFakeSystem(),
                                                preferences: preferences,
                                                permissions: ElementCallFakeMediaPermissions())
-            controller.setPreviewState(callData: .init(isAudioCall: false, isStartingCall: true),
+            controller.setPreviewState(callData: .init(intent: .video, isStartingCall: true, skipsLobby: true),
                                        room: room, connection: .connected, call: session)
             viewModel = ElementCallScreenViewModel(controller: controller)
             let session = session

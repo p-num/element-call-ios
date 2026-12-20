@@ -1,25 +1,23 @@
 {
   "upstream": {
     "repository": "element-hq/element-call-ios",
-    "tag": "0.1.0-rc.16",
-    "commit": "d76e399cb533f3d9198a2d729061ff3e3dcce071"
+    "tag": "0.3.1",
+    "commit": "aa68b6b4a65e6bd47a23f1ea519201042e1e66ad"
   },
-  "consumer_release": "Uncommitted upstream-sync candidate; not ready for app adoption",
+  "consumer_release": "Local source candidate. Retain the Letro release stamp until packaging.",
   "published_pins_retained": {
-    "matrix_rust_rtc": "0.5.0-rc.9-letro.1",
-    "revision": "b2f060fe609b4fd95ae2208ca7ac0e97e2751169"
+    "matrix_rust_rtc": "0.5.0-rc.11-letro.1",
+    "revision": "8279fb0c0a6d22802de83ca80ceebcec62bce851"
   },
   "required_upstream_rtc": {
-    "tag": "0.5.0-rc.11",
-    "commit": "bdff10ec5e235c274f571d0ddde30bf8215872ca"
+    "tag": "v0.6.1",
+    "commit": "b14ae2b8b63a4135306838bf9c8ee7da0bd642e3",
+    "letro_source_tree": "d6d8235c026f8f207196992da6e23a107addafad"
   },
-  "matrix_sdk": "Host-owned; this package has no SDK dependency. Upstream reference example uses 26.10.30-2.",
+  "matrix_sdk": "The host provides its own SDK. The reference example uses 26.10.30-2.",
   "validation": {
-    "format_and_lint": "swiftformat --lint: 0/184 files require formatting; swiftlint: passed with warnings and no errors",
-    "swift_syntax": "185 Swift source, test and example files parsed with swiftc -frontend -parse",
-    "runtime_and_snapshots": "Not run; awaiting compatible published Letro RTC artifact",
-    "diff_check": "Passed with repository-required indented blank lines allowed",
-    "tests": "Not run; added startup-camera permission supersession coverage for the merge"
+    "source": "Match the 0.3.1 host API and Letro RTC participation, route switching, quiet publication and teardown.",
+    "runtime_and_snapshots": "Pending a compatible Letro RTC binary and the pinned device runtime."
   },
-  "release_gate": "Use the Letro RTC artifact containing the required rc.11 history, resolve Package.swift and Package.resolved together, then run linked local package tests/snapshots and host integration checks before app adoption."
+  "release_gate": "Verify a matching Letro RTC artifact with the ring event ID, LiveKit token setting and codec statistics. Update both pins together after approval. Run local package tests, snapshots and host media checks before app adoption."
 }

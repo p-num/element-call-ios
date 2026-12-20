@@ -130,6 +130,10 @@ final nonisolated class RemoteVideoSource: @unchecked Sendable {
     }
     
     /// Whether this slot is attached here: false for one whose source was closed under it.
+    var isIdle: Bool {
+        state.withLock { $0.slots.isEmpty }
+    }
+    
     func holds(_ slot: VideoFrameSlot) -> Bool {
         state.withLock { $0.slots[slot.id] != nil }
     }
