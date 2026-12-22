@@ -18,7 +18,7 @@ let package = Package(
         .library(name: "ElementCallUI", targets: ["ElementCallUI"])
     ],
     dependencies: [
-        .package(url: "https://git.postnumber.com/letro/letro-rust-rtc", exact: "0.5.0-rc.11-letro.5"),
+        .package(url: "https://git.postnumber.com/letro/letro-rust-rtc", exact: "0.6.1-letro.1"),
         // The design *tokens*, not the Compound component library. Tokens are static values in
         // their own small package, so depending on them is safe. Compound itself is not, because its
         // colours live on a shared instance a host re-brands at runtime: a second copy linked in
@@ -39,7 +39,7 @@ let package = Package(
                 // Copied rather than processed: the files are Element Call web's, byte for byte, and
                 // Sounds/README.md pins them by hash.
                 resources: [.copy("Sounds")],
-                swiftSettings: [.defaultIsolation(MainActor.self)]),
+                swiftSettings: [.defaultIsolation(MainActor.self), .define("MATRIX_RTC_0_6")]),
         // The core's bindings directly as well as through the Kit: the stack takes the core's own
         // MatrixBackend, which the host implements, and the fakes implement it too.
         .target(name: "ElementCallHost",
