@@ -4,20 +4,20 @@
     "tag": "0.3.1",
     "commit": "aa68b6b4a65e6bd47a23f1ea519201042e1e66ad"
   },
-  "consumer_release": "Local source candidate. Retain the Letro release stamp until packaging.",
+  "consumer_release": "Stamp the native Call package version on its release branch.",
   "published_pins_retained": {
-    "matrix_rust_rtc": "0.5.0-rc.11-letro.1",
-    "revision": "8279fb0c0a6d22802de83ca80ceebcec62bce851"
+    "matrix_rust_rtc": "0.6.1-letro.1",
+    "revision": "59f84c8efdac2db933e32e973966e9291d0b8fdc"
   },
   "required_upstream_rtc": {
     "tag": "v0.6.1",
     "commit": "b14ae2b8b63a4135306838bf9c8ee7da0bd642e3",
-    "letro_source_tree": "d6d8235c026f8f207196992da6e23a107addafad"
+    "letro_source_tree": "6930f850883cb2c6a22512939f301b6895396bb8"
   },
   "matrix_sdk": "The host provides its own SDK. The reference example uses 26.10.30-2.",
   "validation": {
     "source": "Match the 0.3.1 host API and Letro RTC participation, route switching, quiet publication and teardown.",
-    "runtime_and_snapshots": "Pending a compatible Letro RTC binary and the pinned device runtime."
+    "runtime_and_snapshots": "Check the package against the pinned device runtime and verify live media on each host."
   },
-  "release_gate": "Verify a matching Letro RTC artifact with the ring event ID, LiveKit token setting and codec statistics. Update both pins together after approval. Run local package tests, snapshots and host media checks before app adoption."
+  "release_gate": "Keep the SwiftPM revision and the MatrixRTC framework checksum together. Verify the package, snapshots and host media before app adoption."
 }
