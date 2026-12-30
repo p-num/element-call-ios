@@ -61,10 +61,13 @@ struct CallStatusTests {
     }
     
     /// Our media is up while the callee's phone still rings, and none of that is connected: the
-    /// timer and the system call start at the pickup (030 R20, R31).
+    /// system call connects at pickup without waiting for peer media, while a Direct call's live
+    /// timer waits for a remote account's media and never back-dates to early membership.
     @Test
     func aDirectCallConnectsAtThePickupAndEndsWithoutLeavingAgain() async throws {
         let fixture = start(status: .calling(callee: callee, ring: .sending, media: .connecting))
+        var clockNow = Date(timeIntervalSince1970: 20)
+        fixture.controller.now = { clockNow }
         #expect(fixture.controller.connection == .calling(callee: callee, ring: .sending))
         
         fixture.rtcCall.statusSubscription.push(.calling(callee: callee, ring: .ringing(eventId: "$invite", sentAtMs: 10000, lifetimeMs: 90000), media: .connected(degraded: false)))
@@ -79,23 +82,46 @@ struct CallStatusTests {
         #expect(fixture.controller.connectedAt == nil)
         #expect(!fixture.system.requests.contains(.connected(roomID: roomID)))
         
+        let transport = FakeMediaSession()
+        let media = MatrixRTCMediaSession(localMemberID: "me", mediaSession: transport, capturesCamera: false)
+        await media.start()
+        fixture.controller.installMediaSession(media)
+        fixture.controller.completeMediaStartup(on: media, roomID: roomID)
+        #expect(fixture.controller.connectedAt == nil)
         fixture.rtcCall.statusSubscription.push(.connected(sinceMs: 20000, degraded: false))
         try await waitUntil { fixture.controller.connection == .connected }
         fixture.controller.confirmRemoteRinging()
         #expect(!fixture.call.audio.isRingbackWanted)
-        #expect(fixture.controller.connectedAt == Date(timeIntervalSince1970: 20))
+        // CallKit connects immediately at pickup, while the Direct timer waits for peer media.
+        #expect(fixture.system.requests.count { $0 == .connected(roomID: roomID) } == 1)
+        #expect(fixture.controller.connectedAt == nil)
         #expect(fixture.call.ringEventID == nil)
         
+        // Peer reaches LiveKit five seconds later (even muted): anchor now, not at early `sinceMs`.
+        clockNow = Date(timeIntervalSince1970: 25)
+        transport.setParticipants([
+            FfiParticipant(memberId: "bob", userId: callee, deviceId: "BOBDEV", isLocal: false,
+                           connection: .connected, unableToDecrypt: nil,
+                           streams: [.init(kind: .microphone, muted: true)],
+                           handRaisedAtMs: nil, handRaisedPosition: nil)
+        ])
+        transport.send(.streamStarted(memberId: "bob", kind: .microphone))
+        transport.send(.streamMuted(memberId: "bob", kind: .microphone))
+        try await waitUntil { fixture.controller.connectedAt == Date(timeIntervalSince1970: 25) }
+        #expect(fixture.system.requests.count { $0 == .connected(roomID: roomID) } == 1)
+        
         // A reconnect keeps the call's duration and does not connect the system call twice.
+        clockNow = Date(timeIntervalSince1970: 40)
         fixture.rtcCall.statusSubscription.push(.connected(sinceMs: 20000, degraded: true))
         try await waitUntil { fixture.call.status.isDegraded }
-        #expect(fixture.controller.connectedAt == Date(timeIntervalSince1970: 20))
+        #expect(fixture.controller.connectedAt == Date(timeIntervalSince1970: 25))
         #expect(fixture.system.requests.count { $0 == .connected(roomID: roomID) } == 1)
         
         fixture.rtcCall.statusSubscription.push(.ended(reason: .othersLeft))
         try await waitUntil { fixture.controller.connection == .ended(.othersLeft) }
         #expect(fixture.rtcCall.leaveCount == 0)
         try await waitUntil { fixture.system.requests.last == .end(roomID: roomID, reason: .remoteEnded) }
+        await media.disconnect()
     }
     
     @Test
@@ -113,9 +139,14 @@ struct CallStatusTests {
         let fixture = start(status: .connecting)
         #expect(fixture.controller.connection == .connectingMedia)
         
+        let media = MatrixRTCMediaSession(localMemberID: "me", mediaSession: FakeMediaSession())
+        fixture.controller.installMediaSession(media)
+        fixture.controller.completeMediaStartup(on: media, roomID: roomID)
+        #expect(fixture.controller.connectedAt == nil)
         fixture.rtcCall.statusSubscription.push(.connected(sinceMs: 5000, degraded: false))
         try await waitUntil { fixture.controller.connection == .connected }
         #expect(fixture.system.requests.contains(.connected(roomID: roomID)))
+        await media.disconnect()
     }
     
     /// The screen closes at the decline, and the call's audio, which ending the system call takes

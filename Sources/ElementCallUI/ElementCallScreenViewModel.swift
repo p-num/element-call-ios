@@ -483,6 +483,7 @@ public final class ElementCallScreenViewModel {
         state.connection = controller.connection
         state.isStartingCall = controller.callData?.isStartingCall == true
         state.isAudioCall = (controller.settledIntent ?? controller.callData?.intent) == .audio
+        state.hasConnectedOnce = controller.hasConnectedToCall
         state.connectedAt = controller.connectedAt
     }
     

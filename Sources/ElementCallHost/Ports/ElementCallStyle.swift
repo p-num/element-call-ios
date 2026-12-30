@@ -70,6 +70,9 @@ public nonisolated protocol ElementCallThemeProtocol: Sendable {
     /// The glow at the end of the stage, under the controls, across its width; the stage fades it
     /// into ``bgCanvasDefault`` upwards.
     @MainActor var stageGlow: AnyShapeStyle { get }
+    /// Whether the stage draws ``stageGlow`` and its fade overlay over the canvas. Return `false`
+    /// to omit both so a custom canvas continues uninterrupted under the controls.
+    @MainActor var showsStageGlow: Bool { get }
 }
 
 @MainActor
@@ -95,6 +98,10 @@ public extension ElementCallThemeProtocol {
                                               Color(red: 0x0D / 255, green: 0x5C / 255, blue: 0xBD / 255).opacity(0.6)],
                                      startPoint: .leading,
                                      endPoint: .trailing))
+    }
+    
+    var showsStageGlow: Bool {
+        true
     }
     
     /// Compound's sizes as system text styles, as the token theme draws every font, so a host theme

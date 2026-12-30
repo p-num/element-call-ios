@@ -381,6 +381,131 @@ struct HostConnectionTests {
     }
     
     @Test
+    func pickupDuringOwnMediaLossStopsRingingAndConnectsOnRecovery() async throws {
+        let fixture = Fixture(connection: .calling(callee: "@bob:example.org", ring: .sending))
+        await fixture.media.start()
+        fixture.controller.observeMediaSession(fixture.media)
+        fixture.controller.completeMediaStartup(on: fixture.media, roomID: fixture.room.roomID)
+        fixture.transport.send(.ownMediaConnectionState(degraded: true))
+        try await waitUntil { fixture.media.isOwnMediaDegraded }
+        
+        // The core already has the pickup when the controller starts following it.
+        fixture.controller.follow(fixture.rtcCall, roomID: fixture.room.roomID)
+        #expect(fixture.controller.connection == .connectingMedia)
+        #expect(fixture.controller.connectedAt == nil)
+        #expect(fixture.system.requests.isEmpty)
+        fixture.transport.send(.ownMediaConnectionState(degraded: false))
+        try await waitUntil { fixture.controller.connection == .connected }
+        #expect(fixture.controller.connectedAt != nil)
+        #expect(fixture.system.requests == [.connected(roomID: fixture.room.roomID)])
+        await fixture.media.disconnect()
+    }
+    
+    @Test(arguments: [ElementCallConnection.joining, .calling(callee: "@bob:example.org", ring: .sending)])
+    func firstConnectionAfterMediaLossUsesRecoveryTimeWhenCoreWins(connection: ElementCallConnection) async throws {
+        let fixture = Fixture(connection: connection)
+        await fixture.media.start()
+        fixture.controller.completeMediaStartup(on: fixture.media, roomID: fixture.room.roomID)
+        fixture.transport.send(.ownMediaConnectionState(degraded: true))
+        try await waitUntil { fixture.media.isOwnMediaDegraded }
+        await fixture.setAggregateDegraded(true)
+        try await waitUntil { fixture.rtcCall.status.isDegraded }
+        fixture.controller.follow(fixture.rtcCall, roomID: fixture.room.roomID)
+        #expect(fixture.controller.connection == .connectingMedia)
+        #expect(fixture.controller.connectedAt == nil)
+        #expect(fixture.system.requests.isEmpty)
+        
+        // Hold the host's own-media event until the core has delivered the old pickup time.
+        fixture.transport.send(.ownMediaConnectionState(degraded: false))
+        try await waitUntil { !fixture.media.isOwnMediaDegraded }
+        await fixture.setAggregateDegraded(false)
+        try await waitUntil { fixture.controller.connection == .connected }
+        let anchor = try #require(fixture.controller.connectedAt)
+        #expect(anchor > Date(timeIntervalSince1970: 0))
+        #expect(fixture.controller.audioOutputs.contains(.speaker))
+        fixture.controller.handle(.ownMediaConnectionDegraded(false), from: fixture.media)
+        #expect(fixture.controller.connectedAt == anchor)
+        #expect(fixture.system.requests == [.connected(roomID: fixture.room.roomID)])
+        await fixture.media.disconnect()
+    }
+    
+    @Test
+    func coreConnectionBeforeAttachmentWaitsForMicrophonePublication() async throws {
+        let fixture = Fixture(connection: .joining, holdingPublish: .microphone)
+        let controller = fixture.controller
+        controller.setPreviewState(callData: .init(isAudioCall: true, isStartingCall: false),
+                                   room: fixture.room, connection: .joining, rtcCall: fixture.rtcCall)
+        controller.follow(fixture.rtcCall, roomID: fixture.room.roomID)
+        #expect(controller.connection == .connectingMedia)
+        #expect(controller.connectedAt == nil)
+        #expect(fixture.system.requests.isEmpty)
+        
+        await fixture.media.start()
+        controller.installMediaSession(fixture.media)
+        let startup = Task {
+            await controller.publishMedia(on: fixture.media, rtcCall: fixture.rtcCall, room: fixture.room, prepareAudio: { })
+        }
+        defer { fixture.transport.answerPublish() }
+        try await waitUntil { fixture.transport.hasPendingPublish }
+        await fixture.setAggregateDegraded(true)
+        try await waitUntil { fixture.rtcCall.status.isDegraded }
+        await drain()
+        #expect(controller.connection == .connectingMedia)
+        #expect(controller.connectedAt == nil)
+        #expect(fixture.system.requests.isEmpty)
+        
+        fixture.transport.answerPublish()
+        await startup.value
+        #expect(controller.connection == .connected)
+        #expect(controller.connectedAt != nil)
+        #expect(fixture.system.requests == [.connected(roomID: fixture.room.roomID)])
+        await fixture.media.disconnect()
+    }
+    
+    @Test
+    func pendingSystemMutePublishesMutedWithoutEchoingToTheSystem() async throws {
+        let fixture = Fixture(connection: .joining)
+        let controller = fixture.controller
+        controller.setPreviewState(callData: .init(isAudioCall: true, isStartingCall: true),
+                                   room: fixture.room, connection: .joining, rtcCall: fixture.rtcCall)
+        controller.applySystemMute(true)
+        #expect(controller.isMicrophoneMuted)
+        #expect(fixture.system.requests.isEmpty)
+        controller.follow(fixture.rtcCall, roomID: fixture.room.roomID)
+        await fixture.media.start()
+        controller.installMediaSession(fixture.media)
+        await controller.publishMedia(on: fixture.media, rtcCall: fixture.rtcCall, room: fixture.room, prepareAudio: { })
+        #expect(fixture.transport.published.first?.muted == true)
+        controller.applySystemMute(false)
+        try await waitUntil { !controller.isMicrophoneMuted }
+        #expect(fixture.system.requests == [.connected(roomID: fixture.room.roomID)])
+        controller.setMicrophoneMuted(true)
+        #expect(fixture.system.requests.last == .microphone(enabled: false, roomID: fixture.room.roomID))
+        await fixture.media.disconnect()
+    }
+    
+    @Test
+    func coreStatusBeforeRecoveryEventRestoresTheSystemConnectionOnce() async throws {
+        let anchor = Date(timeIntervalSince1970: 1234)
+        let fixture = Fixture(connection: .connected, connectedAt: anchor)
+        await fixture.media.start()
+        // Deliver the host events by hand so the status reader wins the second race.
+        fixture.transport.send(.ownMediaConnectionState(degraded: true))
+        try await waitUntil { fixture.media.isOwnMediaDegraded }
+        fixture.controller.handle(.ownMediaConnectionDegraded(true), from: fixture.media)
+        fixture.transport.send(.ownMediaConnectionState(degraded: false))
+        try await waitUntil { !fixture.media.isOwnMediaDegraded }
+        fixture.controller.follow(fixture.rtcCall, roomID: fixture.room.roomID)
+        fixture.controller.handle(.ownMediaConnectionDegraded(false), from: fixture.media)
+        
+        #expect(fixture.controller.connection == .connected)
+        #expect(fixture.controller.connectedAt == anchor)
+        #expect(fixture.system.requests == [.disconnected(roomID: fixture.room.roomID),
+                                            .connected(roomID: fixture.room.roomID)])
+        await fixture.media.disconnect()
+    }
+    
+    @Test
     func ownMediaReconnectCoalescesReportsAndPreservesTheFirstConnectionTime() async throws {
         let connectedAt = Date(timeIntervalSince1970: 1234)
         let fixture = Fixture(connection: .connected, connectedAt: connectedAt)
@@ -470,6 +595,164 @@ struct HostConnectionTests {
         await fixture.media.disconnect()
     }
     
+    private func publisher(_ id: String = "bob-device", user: String = "@bob:example.org", kind: FfiStreamKind = .microphone) -> FfiParticipant {
+        FfiParticipant(memberId: id, userId: user, deviceId: id, isLocal: false,
+                       connection: .connected, unableToDecrypt: nil,
+                       streams: [.init(kind: kind, muted: true)],
+                       handRaisedAtMs: nil, handRaisedPosition: nil)
+    }
+    
+    @Test
+    func directTimerRejectsAPeerWhoLeftDuringLocalSetup() async throws {
+        let fixture = Fixture(connection: .joining, isDirect: true, isStartingCall: false)
+        fixture.transport.setParticipants([publisher()])
+        await fixture.media.start()
+        fixture.controller.installMediaSession(fixture.media)
+        fixture.controller.follow(fixture.rtcCall, roomID: fixture.room.roomID)
+        try await waitUntil { fixture.controller.connection == .connectingMedia }
+        fixture.transport.setParticipants([])
+        fixture.controller.completeMediaStartup(on: fixture.media, roomID: fixture.room.roomID)
+        #expect(fixture.controller.connection == .connected)
+        #expect(fixture.controller.connectedAt == nil)
+        await fixture.media.disconnect()
+    }
+    
+    @Test
+    func directTimerIgnoresEarlyMembershipAndSameAccountMediaUntilMutedRemotePeerArrives() async throws {
+        let fixture = Fixture(connection: .calling(callee: "@bob:example.org", ring: .sending), isDirect: true)
+        var clockNow = Date(timeIntervalSince1970: 100)
+        fixture.controller.now = { clockNow }
+        await fixture.media.start()
+        fixture.controller.installMediaSession(fixture.media)
+        fixture.controller.completeMediaStartup(on: fixture.media, roomID: fixture.room.roomID)
+        
+        // Pickup arrives with an early `sinceMs` before any remote media reaches the SFU.
+        fixture.rtcDriver.statusSubscription.push(.connected(sinceMs: 95000, degraded: false))
+        fixture.controller.follow(fixture.rtcCall, roomID: fixture.room.roomID)
+        try await waitUntil { fixture.controller.connection == .connected }
+        #expect(fixture.system.requests == [.connected(roomID: fixture.room.roomID)])
+        #expect(fixture.controller.connectedAt == nil)
+        
+        // A second device of our own account publishing media does not start a Direct timer.
+        clockNow = Date(timeIntervalSince1970: 103)
+        fixture.transport.setParticipants([publisher("own-second-device", user: "@alice:example.org"), publisher(kind: .data)])
+        fixture.transport.sendRoster([
+            remoteTile(memberID: "own-second-device", userID: "@alice:example.org", microphoneMuted: false),
+            remoteTile(memberID: "bob-device", userID: "@bob:example.org", microphoneMuted: true)
+        ])
+        fixture.transport.send(.streamStarted(memberId: "own-second-device", kind: .microphone))
+        await drain()
+        #expect(fixture.controller.connectedAt == nil)
+        
+        // A muted remote peer (different account) publishing its microphone starts the timer now.
+        fixture.transport.setParticipants([publisher()])
+        clockNow = Date(timeIntervalSince1970: 105)
+        fixture.transport.send(.streamStarted(memberId: "bob-device", kind: .microphone))
+        fixture.transport.send(.streamMuted(memberId: "bob-device", kind: .microphone))
+        try await waitUntil { fixture.controller.connectedAt == Date(timeIntervalSince1970: 105) }
+        #expect(fixture.system.requests == [.connected(roomID: fixture.room.roomID)])
+        
+        // Own-media reconnect preserves the first Direct media anchor.
+        clockNow = Date(timeIntervalSince1970: 120)
+        fixture.transport.send(.ownMediaConnectionState(degraded: true))
+        try await waitUntil { fixture.controller.connection == .connectingMedia }
+        fixture.transport.send(.ownMediaConnectionState(degraded: false))
+        try await waitUntil { fixture.controller.connection == .connected }
+        #expect(fixture.controller.connectedAt == Date(timeIntervalSince1970: 105))
+        
+        // A new participation resets the timer state cleanly.
+        fixture.controller.hangUp()
+        try await waitUntil { fixture.controller.connection == .ended(.left) }
+        #expect(fixture.controller.connectedAt == nil)
+        await fixture.media.disconnect()
+    }
+    
+    @Test
+    func directIncomingJoinWithAlreadyMutedPeerStartsTimerOnlyOnceOwnMediaIsPublished() async throws {
+        let fixture = Fixture(connection: .joining, isDirect: true, isStartingCall: false)
+        var clockNow = Date(timeIntervalSince1970: 200)
+        fixture.controller.now = { clockNow }
+        fixture.transport.setParticipants([publisher()])
+        await fixture.media.start()
+        fixture.controller.installMediaSession(fixture.media)
+        fixture.rtcDriver.statusSubscription.push(.connected(sinceMs: 190_000, degraded: false))
+        fixture.controller.follow(fixture.rtcCall, roomID: fixture.room.roomID)
+        try await waitUntil { fixture.controller.connection == .connectingMedia }
+        #expect(fixture.controller.connectedAt == nil)
+        #expect(fixture.system.requests.isEmpty)
+        
+        clockNow = Date(timeIntervalSince1970: 204)
+        fixture.controller.completeMediaStartup(on: fixture.media, roomID: fixture.room.roomID)
+        #expect(fixture.controller.connection == .connected)
+        #expect(fixture.controller.connectedAt == Date(timeIntervalSince1970: 204))
+        #expect(fixture.system.requests == [.connected(roomID: fixture.room.roomID)])
+        await fixture.media.disconnect()
+    }
+    
+    @Test
+    func directTimerResolvesBufferedRemoteStreamOnceTileSuppliesUserID() async throws {
+        let fixture = Fixture(connection: .calling(callee: "@bob:example.org", ring: .sending), isDirect: true)
+        var clockNow = Date(timeIntervalSince1970: 300)
+        fixture.controller.now = { clockNow }
+        await fixture.media.start()
+        fixture.controller.installMediaSession(fixture.media)
+        fixture.controller.completeMediaStartup(on: fixture.media, roomID: fixture.room.roomID)
+        fixture.rtcDriver.statusSubscription.push(.connected(sinceMs: 295_000, degraded: false))
+        fixture.controller.follow(fixture.rtcCall, roomID: fixture.room.roomID)
+        try await waitUntil { fixture.controller.connection == .connected }
+        
+        // Stream event arrives before the roster/membership maps its member ID to a user ID.
+        fixture.transport.send(.streamStarted(memberId: "bob-device", kind: .microphone))
+        await drain()
+        #expect(fixture.controller.connectedAt == nil)
+        
+        fixture.transport.setParticipants([publisher()])
+        clockNow = Date(timeIntervalSince1970: 302)
+        fixture.transport.sendRoster([remoteTile(memberID: "bob-device", userID: "@bob:example.org", microphoneMuted: true)])
+        try await waitUntil { fixture.controller.connectedAt == Date(timeIntervalSince1970: 302) }
+        await fixture.media.disconnect()
+    }
+    
+    @Test
+    func directCallWithoutRemotePeerMediaNeverInventsATimerAndDoesNotRegressToCallingOnReconnect() async throws {
+        let fixture = Fixture(connection: .calling(callee: "@bob:example.org", ring: .sending), isDirect: true)
+        await fixture.media.start()
+        fixture.controller.installMediaSession(fixture.media)
+        fixture.controller.completeMediaStartup(on: fixture.media, roomID: fixture.room.roomID)
+        fixture.rtcDriver.statusSubscription.push(.connected(sinceMs: 400_000, degraded: false))
+        fixture.controller.follow(fixture.rtcCall, roomID: fixture.room.roomID)
+        try await waitUntil { fixture.controller.connection == .connected }
+        #expect(fixture.controller.connectedAt == nil)
+        
+        // A transient own-media drop after pickup shows Connecting rather than Calling again.
+        fixture.transport.send(.ownMediaConnectionState(degraded: true))
+        try await waitUntil { fixture.controller.connection == .connectingMedia }
+        let viewModel = ElementCallScreenViewModel(controller: fixture.controller)
+        #expect(viewModel.context.viewState.outgoingRingPhase == nil)
+        #expect(fixture.controller.connectedAt == nil)
+        
+        fixture.controller.hangUp()
+        try await waitUntil { fixture.controller.connection == .ended(.left) }
+        #expect(fixture.controller.connectedAt == nil)
+        await fixture.media.disconnect()
+    }
+    
+    private func remoteTile(memberID: String, userID: String, microphoneMuted: Bool) -> FfiCallTile {
+        FfiCallTile(memberId: memberID,
+                    kind: .person,
+                    userId: userID,
+                    deviceId: memberID,
+                    hero: false,
+                    hasVideo: false,
+                    microphoneMuted: microphoneMuted,
+                    speaking: false,
+                    handRaisedAtMs: nil,
+                    handRaisedPosition: nil,
+                    connection: .connected,
+                    unableToDecrypt: nil,
+                    interruption: nil)
+    }
+    
     private final class CameraPermission {
         private let replies: AsyncStream<Bool>
         private let continuation: AsyncStream<Bool>.Continuation
@@ -492,7 +775,7 @@ struct HostConnectionTests {
     }
     
     private struct Fixture {
-        let room = ElementCallFakeRoom()
+        let room: ElementCallFakeRoom
         let system = ElementCallFakeSystem()
         let transport: FakeMediaSession
         let media: MatrixRTCMediaSession
@@ -501,7 +784,9 @@ struct HostConnectionTests {
         let controller: ElementCallController
         
         init(connection: ElementCallConnection, connectedAt: Date? = nil,
-             isAudioCall: Bool = true, holdingPublish: FfiStreamKind? = nil) {
+             isAudioCall: Bool = true, isDirect: Bool = false, isStartingCall: Bool = true,
+             holdingPublish: FfiStreamKind? = nil) {
+            room = ElementCallFakeRoom(isDirect: isDirect)
             rtcDriver = FakeRTCCall()
             rtcCall = MatrixRTCCall(rtcCall: rtcDriver)
             rtcCall.start()
@@ -509,7 +794,7 @@ struct HostConnectionTests {
             media = MatrixRTCMediaSession(localMemberID: "me", mediaSession: transport, capturesCamera: false)
             controller = ElementCallController(backend: ElementCallFakeMatrixBackend(),
                                                system: system, options: .init(), style: .stock, logger: nil, permissions: ElementCallFakeMediaPermissions())
-            controller.setPreviewState(callData: .init(isAudioCall: isAudioCall, isStartingCall: true),
+            controller.setPreviewState(callData: .init(isAudioCall: isAudioCall, isStartingCall: isStartingCall),
                                        room: room, connection: connection, connectedAt: connectedAt, call: media, rtcCall: rtcCall)
         }
         

@@ -106,7 +106,7 @@ struct CallGenerationTests {
     }
     
     @Test
-    func aLateSystemStartDoesNotOpenARoomForTheReplacement() async throws {
+    func lateSystemStartClosesThePreparedRoomWithoutJoiningTheReplacement() async throws {
         let transport = HeldBackend()
         let system = HeldSystem()
         let controller = makeController(backend: transport, system: system)
@@ -117,11 +117,15 @@ struct CallGenerationTests {
             await controller.joinCall(for: .init(isAudioCall: true, isStartingCall: false), room: room, generation: generation)
         }
         defer { system.start.answer(()) }
-        try await waitUntil { system.start.isPending }
+        try await waitUntil { system.start.isPending && transport.openCount == 1 }
+        #expect(transport.memberPublications.isEmpty)
         let replacement = replaceCall(controller, in: room)
         system.start.answer(())
         #expect(await joining.value == nil)
-        #expect(transport.openCount == 0)
+        try await waitUntil { transport.closeCount == 1 }
+        #expect(transport.openCount == 1)
+        #expect(transport.memberPublications.isEmpty)
+        #expect(transport.notifications.isEmpty)
         #expect(controller.rtcCall === replacement)
         #expect(controller.connection == .connected)
     }
@@ -212,6 +216,7 @@ struct CallGenerationTests {
         try await waitUntil { oldCore.hasPendingLeave }
         #expect(oldCore.leaveCount == 1)
         
+        #expect(transport.openCount == 0)
         oldCore.answerLeave()
         try await waitUntil { controller.rtcCall == nil && system.requests.contains(.end(roomID: room.roomID, reason: .failed)) }
         #expect(controller.lastDeparture?.result == .confirmed)
@@ -219,13 +224,17 @@ struct CallGenerationTests {
         #expect(controller.callGeneration != generation)
         #expect(controller.connection == .joining)
         
-        // Hold B before it opens a room: this test needs no SFU or media connection.
-        try await waitUntil { system.start.isPending }
+        // Room preparation overlaps the system claim. The restart must not join before that claim completes.
+        try await waitUntil { system.start.isPending && transport.openCount == 1 }
+        #expect(transport.memberPublications.isEmpty)
         controller.hangUp()
         try await waitUntil { controller.connection == .ended(.left) }
         system.start.answer(())
         #expect(oldCore.leaveCount == 1)
-        #expect(transport.openCount == 0)
+        try await waitUntil { transport.closeCount == 1 }
+        #expect(transport.openCount == 1)
+        #expect(transport.memberPublications.isEmpty)
+        #expect(transport.notifications.isEmpty)
     }
     
     @Test
