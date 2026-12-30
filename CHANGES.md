@@ -11,6 +11,16 @@ version will actually read it.
 
 ## Unreleased
 
+_Nothing yet._
+
+## 0.3.1-letro.2 - 2026-12-30
+
+Direct calls now start the timer when a remote participant reaches media and retain it
+through reconnects. The host can report pickup stages and turn off the stage glow.
+Hanging up during startup cancels pending room setup. The MatrixRTC pin remains 0.6.1-letro.1.
+
+## 0.3.1-letro.1 - 2026-12-22
+
 `MatrixRTCRingPhase.ringing` now carries the invitation's `eventID` before `sentAt` and `lifetime`.
 Direct users of the asynchronous self-managed audio APIs must allocate a
 `CallAudioSessionGeneration` on the main actor and pass it to both `activateAsync(_:)` and
@@ -20,6 +30,10 @@ Native microphone authorization belongs to `ElementCallController` for both ordi
 incoming answers. Hosts may read permission state in entry preflight, but must not request it in
 parallel with the controller. Cancel or expire an answer with `hangUp()`; a late permission reply
 cannot claim or publish that call.
+
+This release includes Element Call 0.3.1 and pins Letro MatrixRTC 0.6.1-letro.1. Custom video
+layouts must request remote camera and screen-share streams when their tiles become visible.
+The built-in layout does this automatically. Receive statistics include the codec when available.
 
 ## 0.3.1 - 2026-12-04
 
