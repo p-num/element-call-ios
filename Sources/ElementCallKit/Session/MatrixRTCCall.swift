@@ -209,6 +209,14 @@ public final class MatrixRTCCall {
         audio.start()
     }
     
+    package func setOnAudioEngineStarted(_ callback: (@Sendable () -> Void)?) {
+        audio.setOnEngineStarted(callback)
+    }
+    
+    package func setOnAudioEngineWaitingForInput(_ callback: (@Sendable () -> Void)?) {
+        audio.setOnEngineWaitingForInput(callback)
+    }
+    
     /// How loud the call's sound effects play, 0 to 1 of the call's own level; half until set
     /// (037 R22). Applies to sounds already playing too.
     public func setSoundEffectsVolume(_ volume: Float) {

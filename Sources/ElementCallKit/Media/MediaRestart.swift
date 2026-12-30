@@ -89,4 +89,12 @@ nonisolated struct MediaRestart: Sendable {
         attempt = ticket.id
         return true
     }
+    
+    /// Drops a scheduled backoff ticket so an immediate hardware configuration change can start
+    /// without waiting for the timer or running a duplicate retry later.
+    mutating func cancelPending() {
+        guard pending != nil else { return }
+        pending = nil
+        attempt = UUID()
+    }
 }

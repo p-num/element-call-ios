@@ -21,10 +21,15 @@ final nonisolated class AudioPlaybackSink: @unchecked Sendable {
     
     private let filler = Mutex<Task<Void, Never>?>(nil)
     private let onLevel: @Sendable (String, MatrixRTCAudioLevel) -> Void
+    private let onFirstFrame: (@Sendable (String) -> Void)?
     
-    init(memberID: String, engine: CallAudioEngine, onLevel: @escaping @Sendable (String, MatrixRTCAudioLevel) -> Void) {
+    init(memberID: String,
+         engine: CallAudioEngine,
+         onFirstFrame: (@Sendable (String) -> Void)? = nil,
+         onLevel: @escaping @Sendable (String, MatrixRTCAudioLevel) -> Void) {
         self.memberID = memberID
         self.engine = engine
+        self.onFirstFrame = onFirstFrame
         self.onLevel = onLevel
         renderer = AudioPlaybackRenderer(ring: ring, prefill: AudioFormat.samplesPerFrame * 3)
     }
@@ -59,6 +64,9 @@ final nonisolated class AudioPlaybackSink: @unchecked Sendable {
             }
             ring.write(samples)
             let count = frameCount.wrappingAdd(1, ordering: .relaxed).newValue
+            if count == 1 {
+                onFirstFrame?(memberID)
+            }
             if count % 10 == 0 {
                 onLevel(memberID, .init(level: AudioLevelMeter.level(of: samples),
                                         frameCount: count,

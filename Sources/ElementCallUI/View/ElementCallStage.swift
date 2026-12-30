@@ -226,15 +226,17 @@ struct ElementCallStage: View {
                     // and as Android's `StageGlow`. Never above the screen's bottom edge, though:
                     // carried with the content, the bounce past the end lifted it up the screen,
                     // which Android's stretch overscroll never does.
-                    stageGlow
-                        .frame(width: metrics.area.width, height: Self.glowHeight)
-                        .offset(y: Self.glowBottom(contentHeight: stage.contentHeight,
-                                                   visibleTop: scrollOffset,
-                                                   viewportHeight: stage.viewport.height) - Self.glowHeight)
-                        .animation(nil, value: scrollOffset)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                        .zIndex(-2)
+                    if style.theme.showsStageGlow {
+                        stageGlow
+                            .frame(width: metrics.area.width, height: Self.glowHeight)
+                            .offset(y: Self.glowBottom(contentHeight: stage.contentHeight,
+                                                       visibleTop: scrollOffset,
+                                                       viewportHeight: stage.viewport.height) - Self.glowHeight)
+                            .animation(nil, value: scrollOffset)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                            .zIndex(-2)
+                    }
                     fullscreenScrim(in: stage)
                     ForEach(stage.placements, id: \.tile.viewID) { placement in
                         tileView(for: placement, in: stage)

@@ -40,6 +40,14 @@ final class CallAudio {
         engine.start()
     }
     
+    func setOnEngineStarted(_ callback: (@Sendable () -> Void)?) {
+        engine.setOnStarted(callback)
+    }
+    
+    func setOnEngineWaitingForInput(_ callback: (@Sendable () -> Void)?) {
+        engine.setOnWaitingForInput(callback)
+    }
+    
     func stop() {
         engine.stop()
     }

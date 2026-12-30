@@ -15,10 +15,11 @@ import Testing
 /// one portrait tile cannot tell a wrong angle from a right one; this can.
 @Suite("Tile ring gradient")
 struct BorderGradientTests {
-    @Test("The stock canvas has no host decoration")
+    @Test("The stock canvas has no host decoration and keeps the default stage glow")
     @MainActor
     func stockCanvas() {
         #expect(ElementCallStyle.stock.theme.callBackgroundGradient == nil)
+        #expect(ElementCallStyle.stock.theme.showsStageGlow)
     }
     
     /// Where a point falls along the gradient, 0 at the start and 1 at the end, in points.

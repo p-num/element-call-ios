@@ -129,6 +129,9 @@ public final class MatrixRTCMediaSession {
     /// Every core event, after the call itself reacted to it.
     public let events: AsyncStream<MatrixRTCCallEvent>
     private let eventsContinuation: AsyncStream<MatrixRTCCallEvent>.Continuation
+    /// Fired once when the first decoded remote audio frame enters playback, before the periodic RTCP poll.
+    @ObservationIgnored public var onFirstRemoteAudioDecoded: (() -> Void)?
+    @ObservationIgnored private var hasDecodedRemoteAudio = false
     
     /// The bindings' own protocol rather than the concrete `MediaSession`, so a test can see what
     /// actually reaches the transport -- which is the only place the publish options are observable.
@@ -324,6 +327,16 @@ public final class MatrixRTCMediaSession {
         apply(mediaSession.interruptions())
     }
     
+    // The initial roster is a snapshot. A peer can leave again while our microphone is starting.
+    package func hasRemotePublication(excluding ownUserID: String) -> Bool {
+        guard !ownUserID.isEmpty else { return false }
+        return mediaSession.participants().contains { participant in
+            !participant.isLocal && participant.memberId != localMemberID &&
+                !participant.userId.isEmpty && participant.userId != ownUserID &&
+                participant.streams.contains { $0.kind != .data }
+        }
+    }
+    
     /// Seed our own tile before the core publishes local state. The full roster is expensive,
     /// so only a tie between interrupted peers needs another read for membership order.
     private func seedParticipants() {
@@ -473,6 +486,7 @@ public final class MatrixRTCMediaSession {
             isPublishingMicrophone = false
         }
         applyMicrophoneMute(muted)
+        let publishedMuted = isMicrophoneSuppressed
         let track: FfiLocalTrack
         do {
             track = try await mediaSession.publish(options: FfiPublishOptions(kind: .microphone,
@@ -480,7 +494,7 @@ public final class MatrixRTCMediaSession {
                                                                                                           numChannels: UInt32(AudioFormat.channelCount)),
                                                                               video: nil,
                                                                               simulcast: false,
-                                                                              muted: isMicrophoneSuppressed,
+                                                                              muted: publishedMuted,
                                                                               videoCodec: .auto))
         } catch {
             throw MatrixRTCError.media("Failed to publish the microphone: \(error)")
@@ -488,7 +502,7 @@ public final class MatrixRTCMediaSession {
         guard !hasEnded, !Task.isCancelled else { throw CancellationError() }
         microphoneTrack = track
         // Controls remain live while publication is in flight. Close the capture gate before
-        // starting it and reconcile the latest choice, rather than restoring the join-time value.
+        // starting it and reconcile only if the mute intent or interruption changed during publish.
         microphone.setMuted(isMicrophoneSuppressed)
         if capturesMicrophone {
             audioEngine.observeRecovery(whileSuspended: isSystemInterrupted, continuing: microphoneRecovery) { [weak self] in
@@ -501,7 +515,9 @@ public final class MatrixRTCMediaSession {
         } else {
             updateMicrophoneRecovery(.ready)
         }
-        await reconcileMicrophoneMute()
+        if isMicrophoneSuppressed != publishedMuted {
+            await reconcileMicrophoneMute()
+        }
         MatrixRTCLog.info("Publishing microphone as \(localMemberID)")
     }
     
@@ -1341,9 +1357,18 @@ public final class MatrixRTCMediaSession {
             return
         }
         membersWithoutMicrophone.remove(memberID)
-        let sink = AudioPlaybackSink(memberID: memberID, engine: audioEngine) { [weak self] memberID, level in
-            Task { @MainActor in self?.setAudioLevel(level, for: memberID) }
-        }
+        let sink = AudioPlaybackSink(memberID: memberID,
+                                     engine: audioEngine,
+                                     onFirstFrame: { [weak self] _ in
+                                         Task { @MainActor in
+                                             guard let self, !self.hasEnded, !self.hasDecodedRemoteAudio else { return }
+                                             self.hasDecodedRemoteAudio = true
+                                             self.onFirstRemoteAudioDecoded?()
+                                         }
+                                     },
+                                     onLevel: { [weak self] memberID, level in
+                                         Task { @MainActor in self?.setAudioLevel(level, for: memberID) }
+                                     })
         playbackSinks[memberID] = sink
         sink.start(stream: stream)
         MatrixRTCLog.info("Playing audio of \(memberID)")

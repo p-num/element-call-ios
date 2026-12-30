@@ -133,11 +133,13 @@ public nonisolated struct ElementCallScreenViewState: Equatable, Sendable {
     public var connection: ElementCallConnection = .idle
     var isStartingCall = false
     
+    var hasConnectedOnce = false
+    
     /// An outgoing Direct call may be joining before the core reports a ring attempt.
     var outgoingRingPhase: MatrixRTCRingPhase? {
         switch connection {
         case .calling(_, let ring): ring
-        case .joining, .connectingMedia: isStartingCall && isDirect && connectedAt == nil ? .sending : nil
+        case .joining, .connectingMedia: isStartingCall && isDirect && !hasConnectedOnce && connectedAt == nil ? .sending : nil
         default: nil
         }
     }

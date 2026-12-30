@@ -54,6 +54,8 @@ final nonisolated class CallAudioEngine: @unchecked Sendable {
     private var runState: RunState = .stopped
     private let recoveryStorage = Mutex<(state: MatrixRTCMediaRecoveryState, frameAttempt: UUID?)>((.ready, nil))
     private var recoveryChanged: (@Sendable () -> Void)?
+    private var onStarted: (@Sendable () -> Void)?
+    private var onWaitingForInput: (@Sendable () -> Void)?
     private var recovery = MediaRestart() {
         didSet {
             recoveryStorage.withLock { $0 = (recovery.reportedState, recovery.frameAttempt) }
@@ -163,6 +165,26 @@ final nonisolated class CallAudioEngine: @unchecked Sendable {
         queue.async { [weak self] in self?.startNow() }
     }
     
+    func setOnStarted(_ callback: (@Sendable () -> Void)?) {
+        queue.async { [weak self] in
+            guard let self else { return }
+            onStarted = callback
+            if runState == .running {
+                callback?()
+            }
+        }
+    }
+    
+    func setOnWaitingForInput(_ callback: (@Sendable () -> Void)?) {
+        queue.async { [weak self] in
+            guard let self else { return }
+            onWaitingForInput = callback
+            if runState == .waitingForInput {
+                callback?()
+            }
+        }
+    }
+    
     /// Call from CallKit's `didDeactivate`; the session itself is CallKit's to deactivate.
     func stop() {
         queue.async { [weak self] in
@@ -226,6 +248,9 @@ final nonisolated class CallAudioEngine: @unchecked Sendable {
             }
             soundEffectBlock = nil
             inputTap = nil
+            onStarted = nil
+            onWaitingForInput = nil
+            recoveryChanged = nil
             releaseVoiceProcessing()
             MatrixRTCLog.info("Audio engine shut down")
         }
@@ -277,6 +302,7 @@ final nonisolated class CallAudioEngine: @unchecked Sendable {
         let hardware = hardwareInputFormat
         guard hardware.isUsable else {
             runState = .waitingForInput
+            onWaitingForInput?()
             retryStart()
             MatrixRTCLog.warning("Waiting for a usable audio input format (\(hardware))")
             return
@@ -314,6 +340,9 @@ final nonisolated class CallAudioEngine: @unchecked Sendable {
         } catch {
             MatrixRTCLog.error("Failed starting the audio engine: \(error)")
             if Self.isTemporaryStartFailure(error) {
+                // Keep waiting for a hardware route or configuration change even if backoff retires.
+                runState = .waitingForInput
+                onWaitingForInput?()
                 retryStart()
             } else {
                 recovery.stopRetrying()
@@ -325,6 +354,7 @@ final nonisolated class CallAudioEngine: @unchecked Sendable {
         // change lands here with a different one.
         let format = engine.inputNode.outputFormat(forBus: 0)
         inputFormat.store(InputStreamFormat(format))
+        onStarted?()
         MatrixRTCLog.info("Audio engine started, input \(format)")
     }
     
@@ -348,10 +378,14 @@ final nonisolated class CallAudioEngine: @unchecked Sendable {
     
     private func restart() {
         queue.async { [weak self] in
-            guard let self, runState != .stopped, recovery.pending == nil else { return }
-            if runState == .waitingForInput, !hardwareInputFormat.isUsable {
+            guard let self, runState != .stopped else { return }
+            if runState == .waitingForInput {
+                guard hardwareInputFormat.isUsable else { return }
+                recovery.cancelPending()
+                startNow()
                 return
             }
+            guard recovery.pending == nil else { return }
             stopNow(resuming: recovery.state != .ready)
             // One hop, so two notifications in quick succession cannot interleave a stop with a
             // start and leave the engine down.

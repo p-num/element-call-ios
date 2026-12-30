@@ -96,17 +96,23 @@ final class ElementCallAnalyticsReporter {
     /// Our own media is up: a status of `.calling` with media connected, or `.connected`. Either
     /// order with ``microphonePublished(memberCount:)``; the second connects (C5).
     /// `memberCount` is the core's membership count, ourselves included, seeding R26.
-    func mediaConnected(memberCount: Int) {
-        guard attempt != nil else { return }
+    @discardableResult
+    func mediaConnected(memberCount: Int) -> Bool {
+        guard attempt != nil else { return false }
+        let wasConnected = attempt?.isConnected == true
         attempt?.isMediaConnected = true
         connectIfReady(memberCount: memberCount)
+        return !wasConnected && attempt?.isConnected == true
     }
     
     /// Our microphone published, muted or not. See ``mediaConnected(memberCount:)``.
-    func microphonePublished(memberCount: Int) {
-        guard attempt != nil else { return }
+    @discardableResult
+    func microphonePublished(memberCount: Int) -> Bool {
+        guard attempt != nil else { return false }
+        let wasConnected = attempt?.isConnected == true
         attempt?.isMicrophonePublished = true
         connectIfReady(memberCount: memberCount)
+        return !wasConnected && attempt?.isConnected == true
     }
     
     /// The call's size after someone joined or left, ourselves included. Only raises the maximum,
